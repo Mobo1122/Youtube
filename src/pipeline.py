@@ -1,0 +1,501 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+from typing import Dict, List, Optional
+
+import click
+
+from src.audio_producer import AudioProducer
+from src.config import ChannelConfig, PipelineConfig, load_channel_config, load_config
+from src.models import (
+    AudioAssets,
+    PipelineState,
+    StageStatus,
+    ThumbnailVariant,
+    VideoAssets,
+    VideoClip,
+    VideoScript,
+)
+from src.script_generator import ScriptGenerator
+from src.thumbnail_generator import ThumbnailGenerator
+from src.utils import (
+    ensure_output_dirs,
+    generate_video_id,
+    load_pipeline_state,
+    save_pipeline_state,
+    setup_logging,
+)
+from src.video_assembler import VideoAssembler
+from src.video_generator import VideoGenerator
+from src.youtube_uploader import YouTubeUploader
+
+logger = logging.getLogger(__name__)
+
+# Ordered list of pipeline stage names
+STAGES = [
+    "script_generation",
+    "audio_production",
+    "video_clip_generation",
+    "video_assembly",
+    "thumbnail_generation",
+    "youtube_upload",
+]
+
+
+def _stage_completed(state: PipelineState, stage_name: str) -> bool:
+    """Check whether a stage is already marked as completed in the pipeline state."""
+    return state.stages.get(stage_name) == StageStatus.COMPLETED
+
+
+def _mark_stage(state: PipelineState, stage_name: str, status: StageStatus) -> None:
+    """Update the status of a stage in the pipeline state."""
+    state.stages[stage_name] = status
+
+
+async def _run_pipeline(
+    topic: str,
+    channel_name: str,
+    config: PipelineConfig,
+    channel: ChannelConfig,
+    upload: bool = False,
+) -> PipelineState:
+    """Execute the full video production pipeline for a single topic.
+
+    Handles resume by checking PipelineState for previously completed stages.
+
+    Args:
+        topic: The video topic string.
+        channel_name: Channel name (used for directory structure).
+        config: The loaded pipeline configuration.
+        channel: The loaded channel configuration.
+        upload: Whether to upload to YouTube at the end.
+
+    Returns:
+        The final PipelineState after all stages complete.
+    """
+    video_id = generate_video_id()
+    dirs = ensure_output_dirs(config.output_dir, channel_name, video_id)
+    root_dir = dirs["root"]
+
+    # Check for existing state (resume support)
+    state = load_pipeline_state(root_dir)
+    if state is not None:
+        click.echo(f"Resuming pipeline for video {state.video_id}")
+    else:
+        state = PipelineState(
+            video_id=video_id,
+            channel_name=channel_name,
+            topic=topic,
+        )
+
+    # ---- Stage 1: Script Generation ----
+    if not _stage_completed(state, "script_generation"):
+        click.echo("Stage 1/5: Script generation...")
+        _mark_stage(state, "script_generation", StageStatus.RUNNING)
+        save_pipeline_state(state, root_dir)
+
+        script_gen = ScriptGenerator(config)
+        script = await script_gen.generate_script(topic, channel)
+        script_gen.save_script(script, root_dir / "script.json")
+        state.script = script
+
+        _mark_stage(state, "script_generation", StageStatus.COMPLETED)
+        save_pipeline_state(state, root_dir)
+        click.echo("  Script generation complete.")
+    else:
+        click.echo("Stage 1/5: Script generation (skipped - already completed)")
+
+    script = state.script
+    if script is None:
+        raise click.ClickException("No script available. Cannot proceed.")
+
+    # ---- Stage 2: Audio Production ----
+    if not _stage_completed(state, "audio_production"):
+        click.echo("Stage 2/5: Audio production...")
+        _mark_stage(state, "audio_production", StageStatus.RUNNING)
+        save_pipeline_state(state, root_dir)
+
+        audio_prod = AudioProducer(config)
+        audio = await audio_prod.produce(script, dirs, channel)
+        state.audio = audio
+
+        _mark_stage(state, "audio_production", StageStatus.COMPLETED)
+        save_pipeline_state(state, root_dir)
+        click.echo("  Audio production complete.")
+    else:
+        click.echo("Stage 2/5: Audio production (skipped - already completed)")
+
+    audio = state.audio
+    if audio is None:
+        raise click.ClickException("No audio assets available. Cannot proceed.")
+
+    # ---- Stage 3: Video Clip Generation ----
+    if not _stage_completed(state, "video_clip_generation"):
+        click.echo("Stage 3/5: Video clip generation...")
+        _mark_stage(state, "video_clip_generation", StageStatus.RUNNING)
+        save_pipeline_state(state, root_dir)
+
+        video_gen = VideoGenerator(config)
+        clips = await video_gen.generate_all_clips(script, dirs)
+        state.video_clips = clips
+
+        _mark_stage(state, "video_clip_generation", StageStatus.COMPLETED)
+        save_pipeline_state(state, root_dir)
+        click.echo("  Video clip generation complete.")
+    else:
+        click.echo("Stage 3/5: Video clip generation (skipped - already completed)")
+
+    clips = state.video_clips
+
+    # ---- Stage 4: Video Assembly ----
+    if not _stage_completed(state, "video_assembly"):
+        click.echo("Stage 4/5: Video assembly...")
+        _mark_stage(state, "video_assembly", StageStatus.RUNNING)
+        save_pipeline_state(state, root_dir)
+
+        assembler = VideoAssembler(config)
+        video_assets = await assembler.assemble(clips, audio, dirs)
+        state.video_assets = video_assets
+
+        _mark_stage(state, "video_assembly", StageStatus.COMPLETED)
+        save_pipeline_state(state, root_dir)
+        click.echo("  Video assembly complete.")
+    else:
+        click.echo("Stage 4/5: Video assembly (skipped - already completed)")
+
+    # ---- Stage 5: Thumbnail Generation ----
+    if not _stage_completed(state, "thumbnail_generation"):
+        click.echo("Stage 5/5: Thumbnail generation...")
+        _mark_stage(state, "thumbnail_generation", StageStatus.RUNNING)
+        save_pipeline_state(state, root_dir)
+
+        thumb_gen = ThumbnailGenerator(config)
+        thumbnails = await thumb_gen.generate(script, dirs, channel)
+        state.thumbnails = thumbnails
+
+        _mark_stage(state, "thumbnail_generation", StageStatus.COMPLETED)
+        save_pipeline_state(state, root_dir)
+        click.echo("  Thumbnail generation complete.")
+    else:
+        click.echo("Stage 5/5: Thumbnail generation (skipped - already completed)")
+
+    # ---- Optional: YouTube Upload ----
+    if upload and not _stage_completed(state, "youtube_upload"):
+        click.echo("Uploading to YouTube...")
+        _mark_stage(state, "youtube_upload", StageStatus.RUNNING)
+        save_pipeline_state(state, root_dir)
+
+        if state.video_assets is None:
+            raise click.ClickException("No video assets available for upload.")
+
+        uploader = YouTubeUploader(config)
+        upload_result = uploader.upload(
+            video_path=state.video_assets.assembled_path,
+            title=script.title,
+            description=script.description,
+            tags=script.tags,
+            category_id=config.youtube.default_category_id,
+            privacy=config.youtube.default_privacy,
+            thumbnail_path=state.thumbnails[0].path if state.thumbnails else None,
+        )
+        state.upload_result = upload_result
+
+        _mark_stage(state, "youtube_upload", StageStatus.COMPLETED)
+        save_pipeline_state(state, root_dir)
+        click.echo(f"  Upload complete: {upload_result.url}")
+
+    # Final save
+    save_pipeline_state(state, root_dir)
+
+    return state
+
+
+def _load_topics_from_file(topics_path: Path) -> List[str]:
+    """Load topics from a CSV (one per line) or JSON array file.
+
+    Args:
+        topics_path: Path to the topics file (.csv or .json).
+
+    Returns:
+        List of topic strings.
+
+    Raises:
+        click.ClickException: If the file format is unsupported or unreadable.
+    """
+    if not topics_path.exists():
+        raise click.ClickException(f"Topics file not found: {topics_path}")
+
+    suffix = topics_path.suffix.lower()
+
+    if suffix == ".json":
+        try:
+            data = json.loads(topics_path.read_text())
+            if isinstance(data, list):
+                return [str(t).strip() for t in data if str(t).strip()]
+            else:
+                raise click.ClickException("JSON topics file must contain an array of strings.")
+        except json.JSONDecodeError as e:
+            raise click.ClickException(f"Invalid JSON in topics file: {e}")
+    else:
+        # Treat as CSV / plain text: one topic per line
+        lines = topics_path.read_text().strip().splitlines()
+        return [line.strip() for line in lines if line.strip()]
+
+
+def _print_cost_summary(state: PipelineState) -> None:
+    """Print a cost summary for a completed pipeline run."""
+    click.echo("")
+    click.echo("=" * 50)
+    click.echo("Cost Summary")
+    click.echo("=" * 50)
+    click.echo(f"  Video ID:    {state.video_id}")
+    click.echo(f"  Topic:       {state.topic}")
+    click.echo(f"  Total Cost:  ${state.total_cost_usd:.2f}")
+    click.echo("=" * 50)
+
+
+# ---------------------------------------------------------------------------
+# Click CLI
+# ---------------------------------------------------------------------------
+
+@click.group()
+def cli() -> None:
+    """YouTube video production pipeline CLI."""
+    pass
+
+
+@cli.command()
+@click.option("--topic", required=True, help="Video topic to produce.")
+@click.option("--channel", required=True, help="Channel name (must match a channels/<name>.yaml file).")
+@click.option("--config", "config_path", default="config.yaml", help="Path to pipeline config YAML.")
+@click.option("--upload", is_flag=True, default=False, help="Upload the finished video to YouTube.")
+def run(topic: str, channel: str, config_path: str, upload: bool) -> None:
+    """Run the full single-video pipeline for a given topic."""
+    config = load_config(Path(config_path))
+    setup_logging(config.log_level)
+
+    channel_path = Path(config_path).parent / "channels" / f"{channel}.yaml"
+    channel_cfg = load_channel_config(channel_path)
+
+    click.echo(f"Starting pipeline for topic: {topic}")
+    click.echo(f"Channel: {channel}")
+
+    state = asyncio.run(_run_pipeline(topic, channel, config, channel_cfg, upload=upload))
+
+    _print_cost_summary(state)
+    click.echo("Pipeline complete.")
+
+
+@cli.command()
+@click.option("--topics", required=True, type=click.Path(exists=True), help="Path to CSV or JSON file with topics.")
+@click.option("--channel", required=True, help="Channel name.")
+@click.option("--config", "config_path", default="config.yaml", help="Path to pipeline config YAML.")
+@click.option("--upload", is_flag=True, default=False, help="Upload each finished video to YouTube.")
+def batch(topics: str, channel: str, config_path: str, upload: bool) -> None:
+    """Run the pipeline for multiple topics from a CSV or JSON file."""
+    config = load_config(Path(config_path))
+    setup_logging(config.log_level)
+
+    channel_path = Path(config_path).parent / "channels" / f"{channel}.yaml"
+    channel_cfg = load_channel_config(channel_path)
+
+    topic_list = _load_topics_from_file(Path(topics))
+    click.echo(f"Loaded {len(topic_list)} topics from {topics}")
+
+    total_cost = 0.0
+    for i, topic in enumerate(topic_list, 1):
+        click.echo(f"\n{'=' * 50}")
+        click.echo(f"Video {i}/{len(topic_list)}: {topic}")
+        click.echo(f"{'=' * 50}")
+
+        state = asyncio.run(_run_pipeline(topic, channel, config, channel_cfg, upload=upload))
+        total_cost += state.total_cost_usd
+        _print_cost_summary(state)
+
+    click.echo(f"\nBatch complete. {len(topic_list)} videos processed.")
+    click.echo(f"Total batch cost: ${total_cost:.2f}")
+
+
+@cli.command()
+@click.argument("stage_name")
+@click.option("--input", "input_path", required=True, type=click.Path(exists=True), help="Path to input JSON file.")
+@click.option("--config", "config_path", default="config.yaml", help="Path to pipeline config YAML.")
+def stage(stage_name: str, input_path: str, config_path: str) -> None:
+    """Run a single pipeline stage with the given input file.
+
+    STAGE_NAME is the stage to run (e.g. script_generation, audio_production).
+    """
+    config = load_config(Path(config_path))
+    setup_logging(config.log_level)
+
+    input_data = json.loads(Path(input_path).read_text())
+
+    if stage_name == "script_generation":
+        topic = input_data.get("topic", "")
+        channel_name = input_data.get("channel", "default")
+        channel_path = Path(config_path).parent / "channels" / f"{channel_name}.yaml"
+        channel_cfg = load_channel_config(channel_path)
+
+        async def _run_script_gen() -> None:
+            sg = ScriptGenerator(config)
+            script = await sg.generate_script(topic, channel_cfg)
+            click.echo(f"Generated script: {script.title}")
+            output = input_data.get("output", "script.json")
+            sg.save_script(script, Path(output))
+            click.echo(f"Script saved to {output}")
+
+        asyncio.run(_run_script_gen())
+
+    elif stage_name == "audio_production":
+        script = VideoScript(**input_data["script"])
+        channel_name = input_data.get("channel", "default")
+        channel_path = Path(config_path).parent / "channels" / f"{channel_name}.yaml"
+        channel_cfg = load_channel_config(channel_path)
+        dirs_raw = input_data.get("dirs", {})
+        dirs = {k: Path(v) for k, v in dirs_raw.items()}
+
+        async def _run_audio() -> None:
+            ap = AudioProducer(config)
+            audio = await ap.produce(script, dirs, channel_cfg)
+            click.echo(f"Audio production complete: {audio.narration_path}")
+
+        asyncio.run(_run_audio())
+
+    elif stage_name == "video_clip_generation":
+        script = VideoScript(**input_data["script"])
+        dirs_raw = input_data.get("dirs", {})
+        dirs = {k: Path(v) for k, v in dirs_raw.items()}
+
+        async def _run_video_gen() -> None:
+            vg = VideoGenerator(config)
+            clips = await vg.generate_all_clips(script, dirs)
+            click.echo(f"Generated {len(clips)} video clips.")
+
+        asyncio.run(_run_video_gen())
+
+    elif stage_name == "video_assembly":
+        clips = [VideoClip(**c) for c in input_data["clips"]]
+        audio = AudioAssets(**input_data["audio"])
+        dirs_raw = input_data.get("dirs", {})
+        dirs = {k: Path(v) for k, v in dirs_raw.items()}
+
+        async def _run_assembly() -> None:
+            va = VideoAssembler(config)
+            assets = await va.assemble(clips, audio, dirs)
+            click.echo(f"Assembly complete: {assets.assembled_path}")
+
+        asyncio.run(_run_assembly())
+
+    elif stage_name == "thumbnail_generation":
+        script = VideoScript(**input_data["script"])
+        channel_name = input_data.get("channel", "default")
+        channel_path = Path(config_path).parent / "channels" / f"{channel_name}.yaml"
+        channel_cfg = load_channel_config(channel_path)
+        dirs_raw = input_data.get("dirs", {})
+        dirs = {k: Path(v) for k, v in dirs_raw.items()}
+
+        async def _run_thumbnails() -> None:
+            tg = ThumbnailGenerator(config)
+            thumbs = await tg.generate(script, dirs, channel_cfg)
+            click.echo(f"Generated {len(thumbs)} thumbnail variants.")
+
+        asyncio.run(_run_thumbnails())
+
+    else:
+        raise click.ClickException(
+            f"Unknown stage: {stage_name}. "
+            f"Available stages: {', '.join(STAGES)}"
+        )
+
+
+@cli.command("setup-channel")
+@click.option("--name", required=True, help="Channel name to create/configure.")
+def setup_channel(name: str) -> None:
+    """Interactive channel configuration wizard."""
+    import yaml
+
+    click.echo(f"Setting up channel: {name}")
+    click.echo("-" * 40)
+
+    niche = click.prompt("Channel niche", default="technology")
+    target_audience = click.prompt("Target audience", default="general audience")
+    tone = click.prompt("Content tone", default="informative")
+    video_length = click.prompt("Target video length (minutes)", default=8, type=int)
+    voice_id = click.prompt("ElevenLabs voice ID (or blank for default)", default="")
+    music_style = click.prompt("Background music style", default="ambient")
+    thumbnail_style = click.prompt("Thumbnail style description", default="")
+    shorts_enabled = click.confirm("Enable YouTube Shorts?", default=True)
+    sfx_enabled = click.confirm("Enable sound effects?", default=True)
+
+    channel_data = {
+        "name": name,
+        "niche": niche,
+        "target_audience": target_audience,
+        "tone": tone,
+        "video_length_minutes": video_length,
+        "music_style": music_style,
+        "thumbnail_style": thumbnail_style,
+        "shorts_enabled": shorts_enabled,
+        "sfx_enabled": sfx_enabled,
+    }
+    if voice_id:
+        channel_data["voice_id"] = voice_id
+
+    channels_dir = Path("channels")
+    channels_dir.mkdir(parents=True, exist_ok=True)
+    channel_path = channels_dir / f"{name}.yaml"
+    channel_path.write_text(yaml.dump(channel_data, default_flow_style=False))
+
+    click.echo(f"\nChannel config saved to {channel_path}")
+
+
+@cli.command("cost-report")
+@click.option("--output-dir", default="output", help="Base output directory containing video outputs.")
+def cost_report(output_dir: str) -> None:
+    """Aggregate and display costs from all metadata.json files."""
+    output_path = Path(output_dir)
+    if not output_path.exists():
+        raise click.ClickException(f"Output directory not found: {output_path}")
+
+    # Find all metadata.json files recursively
+    metadata_files = list(output_path.rglob("metadata.json"))
+
+    if not metadata_files:
+        click.echo("No metadata.json files found.")
+        return
+
+    total_cost = 0.0
+    video_costs: List[Dict] = []
+
+    for mf in sorted(metadata_files):
+        try:
+            state = PipelineState.model_validate_json(mf.read_text())
+            video_costs.append({
+                "video_id": state.video_id,
+                "channel": state.channel_name,
+                "topic": state.topic,
+                "cost": state.total_cost_usd,
+                "path": str(mf.parent),
+            })
+            total_cost += state.total_cost_usd
+        except Exception as e:
+            click.echo(f"Warning: Could not parse {mf}: {e}")
+
+    click.echo("")
+    click.echo("=" * 60)
+    click.echo("Cost Report")
+    click.echo("=" * 60)
+
+    for vc in video_costs:
+        click.echo(f"  {vc['video_id']}  {vc['channel']:20s}  ${vc['cost']:.2f}  {vc['topic']}")
+
+    click.echo("-" * 60)
+    click.echo(f"  Total: ${total_cost:.2f}  ({len(video_costs)} videos)")
+    click.echo("=" * 60)
+
+
+if __name__ == "__main__":
+    cli()

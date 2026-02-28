@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+import os
+import logging
+from pathlib import Path
+from typing import List, Optional
+
+from pydantic import BaseModel
+import yaml
+
+logger = logging.getLogger(__name__)
+
+
+class AnthropicConfig(BaseModel):
+    api_key: str = ""
+    model: str = "claude-sonnet-4-5-20250929"
+    max_tokens: int = 4096
+
+
+class ElevenLabsConfig(BaseModel):
+    api_key: str = ""
+    default_voice_id: str = "JBFqnCBsd6RMkjVDRZzb"
+    model: str = "eleven_multilingual_v2"
+    music_model: str = "music_v1"
+    output_format: str = "mp3_44100_128"
+
+
+class FalConfig(BaseModel):
+    api_key: str = ""
+    kling_model: str = "fal-ai/kling-video/v2.1/master/text-to-video"
+    max_retries: int = 3
+    clip_duration: str = "5"
+
+
+class OpenAIConfig(BaseModel):
+    api_key: str = ""
+    model: str = "dall-e-3"
+    size: str = "1792x1024"
+
+
+class YouTubeConfig(BaseModel):
+    client_secrets_path: str = "client_secret.json"
+    token_path: str = "token.json"
+    default_privacy: str = "private"
+    default_category_id: str = "22"
+
+
+class FFmpegConfig(BaseModel):
+    crossfade_duration: float = 0.5
+    music_volume_db: float = -20.0
+    subtitle_font_size: int = 24
+    output_resolution: str = "1920x1080"
+    shorts_resolution: str = "1080x1920"
+    video_codec: str = "libx264"
+    audio_codec: str = "aac"
+
+
+class UploadSchedule(BaseModel):
+    days: List[str] = []
+    time: str = "14:00"
+    timezone: str = "US/Eastern"
+    privacy: str = "private"
+
+
+class ChannelConfig(BaseModel):
+    name: str
+    niche: str = ""
+    target_audience: str = ""
+    tone: str = "informative"
+    video_length_minutes: int = 8
+    voice_id: Optional[str] = None
+    music_style: str = "ambient"
+    thumbnail_style: str = ""
+    upload_schedule: UploadSchedule = UploadSchedule()
+    sfx_enabled: bool = True
+    shorts_enabled: bool = True
+
+
+class PipelineConfig(BaseModel):
+    anthropic: AnthropicConfig = AnthropicConfig()
+    elevenlabs: ElevenLabsConfig = ElevenLabsConfig()
+    fal: FalConfig = FalConfig()
+    openai: OpenAIConfig = OpenAIConfig()
+    youtube: YouTubeConfig = YouTubeConfig()
+    ffmpeg: FFmpegConfig = FFmpegConfig()
+    output_dir: Path = Path("./output")
+    log_level: str = "INFO"
+
+
+def load_config(config_path: Path) -> PipelineConfig:
+    """Load pipeline config from YAML, with env var overrides."""
+    if not config_path.exists():
+        raise FileNotFoundError(f"Config file not found: {config_path}")
+
+    with open(config_path) as f:
+        raw = yaml.safe_load(f) or {}
+
+    config = PipelineConfig(**raw)
+
+    # Environment variable overrides
+    env_overrides = {
+        "ANTHROPIC_API_KEY": ("anthropic", "api_key"),
+        "ELEVENLABS_API_KEY": ("elevenlabs", "api_key"),
+        "FAL_KEY": ("fal", "api_key"),
+        "OPENAI_API_KEY": ("openai", "api_key"),
+    }
+    for env_var, (section, key) in env_overrides.items():
+        value = os.environ.get(env_var)
+        if value:
+            setattr(getattr(config, section), key, value)
+
+    return config
+
+
+def load_channel_config(channel_path: Path) -> ChannelConfig:
+    """Load a channel-specific configuration."""
+    if not channel_path.exists():
+        raise FileNotFoundError(f"Channel config not found: {channel_path}")
+
+    with open(channel_path) as f:
+        raw = yaml.safe_load(f) or {}
+
+    return ChannelConfig(**raw)

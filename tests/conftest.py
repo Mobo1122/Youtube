@@ -1,0 +1,59 @@
+import pytest
+from src.config import (
+    PipelineConfig,
+    AnthropicConfig,
+    ElevenLabsConfig,
+    FalConfig,
+    OpenAIConfig,
+    ChannelConfig,
+)
+
+
+@pytest.fixture
+def base_config():
+    return PipelineConfig(
+        anthropic=AnthropicConfig(api_key="test-anthropic-key"),
+        elevenlabs=ElevenLabsConfig(api_key="test-elevenlabs-key"),
+        fal=FalConfig(api_key="test-fal-key"),
+        openai=OpenAIConfig(api_key="test-openai-key"),
+    )
+
+
+@pytest.fixture
+def sample_channel():
+    return ChannelConfig(
+        name="test_channel",
+        niche="technology explainers",
+        target_audience="tech enthusiasts 18-35",
+        tone="informative but casual",
+        video_length_minutes=8,
+        voice_id="JBFqnCBsd6RMkjVDRZzb",
+        music_style="ambient electronic",
+    )
+
+
+@pytest.fixture
+def sample_script_dict():
+    return {
+        "title": "Why CPUs Need Cache Memory",
+        "description": "An exploration of CPU caches and why they matter.",
+        "tags": ["cpu", "cache", "technology"],
+        "script_segments": [
+            {
+                "segment_index": 0,
+                "narration_text": "Have you ever wondered why your computer feels slow?",
+                "visual_description": "Animated CPU chip zooming in to reveal internal cache layers glowing blue",
+                "duration_estimate_seconds": 10.0,
+                "sfx_description": "digital whoosh",
+            },
+            {
+                "segment_index": 1,
+                "narration_text": "The answer lies in a tiny piece of memory called cache.",
+                "visual_description": "Side-by-side comparison of RAM stick and CPU cache, with speed indicators",
+                "duration_estimate_seconds": 12.0,
+                "sfx_description": None,
+            },
+        ],
+        "thumbnail_concept": "Glowing CPU chip with visible cache layers, text 'THE SECRET INSIDE'",
+        "estimated_total_duration": 22.0,
+    }

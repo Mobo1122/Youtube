@@ -1,0 +1,43 @@
+# YouTube Pipeline Global Configuration
+# Copy to config.yaml and fill in your API keys (or set via environment variables)
+
+anthropic:
+  api_key: ""  # or set ANTHROPIC_API_KEY env var
+  model: "claude-sonnet-4-5-20250929"
+  max_tokens: 4096
+
+elevenlabs:
+  api_key: ""  # or set ELEVENLABS_API_KEY env var
+  default_voice_id: "JBFqnCBsd6RMkjVDRZzb"
+  model: "eleven_multilingual_v2"
+  music_model: "music_v1"
+  output_format: "mp3_44100_128"
+
+fal:
+  api_key: ""  # or set FAL_KEY env var
+  kling_model: "fal-ai/kling-video/v2.1/master/text-to-video"
+  max_retries: 3
+  clip_duration: "5"
+
+openai:
+  api_key: ""  # or set OPENAI_API_KEY env var
+  model: "dall-e-3"
+  size: "1792x1024"
+
+youtube:
+  client_secrets_path: "client_secret.json"
+  token_path: "token.json"
+  default_privacy: "private"
+  default_category_id: "22"
+
+ffmpeg:
+  crossfade_duration: 0.5
+  music_volume_db: -20.0
+  subtitle_font_size: 24
+  output_resolution: "1920x1080"
+  shorts_resolution: "1080x1920"
+  video_codec: "libx264"
+  audio_codec: "aac"
+
+output_dir: "./output"
+log_level: "INFO"
