@@ -19,11 +19,6 @@ fal:
   max_retries: 3
   clip_duration: "5"
 
-openai:
-  api_key: ""  # or set OPENAI_API_KEY env var
-  model: "dall-e-3"
-  size: "1792x1024"
-
 youtube:
   client_secrets_path: "client_secret.json"
   token_path: "token.json"

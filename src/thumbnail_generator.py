@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 import httpx
-from openai import AsyncOpenAI
 from PIL import Image, ImageDraw, ImageFont
 
 from src.config import ChannelConfig, PipelineConfig
@@ -18,7 +17,7 @@ logger = logging.getLogger(__name__)
 # Number of thumbnail variants to generate
 NUM_VARIANTS = 3
 
-# Estimated cost per DALL-E 3 HD image (1792x1024)
+# Cost per Nano Banana Pro image at 1K resolution
 COST_PER_IMAGE_USD = 0.080
 
 # Variant angle descriptions to make each thumbnail distinct
@@ -39,9 +38,14 @@ _FILLER_WORDS = {
     "you", "we", "they", "i", "my", "our", "their", "about",
 }
 
+try:
+    import fal_client
+except ImportError:
+    fal_client = None  # type: ignore[assignment]
+
 
 class ThumbnailGenerator:
-    """Generates YouTube thumbnail variants using DALL-E 3 and Pillow compositing.
+    """Generates YouTube thumbnail variants using Nano Banana (via FAL) and Pillow compositing.
 
     Each call to generate() produces 2-3 thumbnail variants with:
     - AI-generated base images matching the video's thumbnail concept
@@ -59,16 +63,7 @@ class ThumbnailGenerator:
         dirs: Dict[str, Path],
         channel: ChannelConfig,
     ) -> List[ThumbnailVariant]:
-        """Generate 2-3 thumbnail variants for the video.
-
-        Args:
-            script: The video script containing title and thumbnail_concept.
-            dirs: Output directory mapping (must include "thumbnails").
-            channel: Channel config with thumbnail_style.
-
-        Returns:
-            List of ThumbnailVariant objects with paths to generated thumbnails.
-        """
+        """Generate 2-3 thumbnail variants for the video."""
         short_title = self._extract_short_title(script.title)
         concept = script.thumbnail_concept
         style = channel.thumbnail_style or ""
@@ -107,60 +102,40 @@ class ThumbnailGenerator:
     async def _generate_base_image(
         self, concept: str, style: str, variant_index: int
     ) -> bytes:
-        """Generate a base thumbnail image using DALL-E 3.
-
-        Args:
-            concept: The thumbnail concept from the video script.
-            style: The channel's thumbnail style description.
-            variant_index: Index of this variant (0-based).
-
-        Returns:
-            Raw image bytes (PNG) from the DALL-E 3 API.
-        """
+        """Generate a base thumbnail image using Nano Banana Pro via FAL."""
         prompt = self._build_thumbnail_prompt(concept, style, variant_index)
 
         logger.info(
-            "Calling DALL-E 3 for variant %d (prompt: %.100s...)",
+            "Calling Nano Banana Pro for variant %d (prompt: %.100s...)",
             variant_index,
             prompt,
         )
 
-        client = AsyncOpenAI(api_key=self.config.openai.api_key)
-        response = await client.images.generate(
-            model=self.config.openai.model,
-            prompt=prompt,
-            size=self.config.openai.size,
-            quality="hd",
-            n=1,
+        result = await fal_client.run_async(
+            "fal-ai/nano-banana-pro",
+            arguments={
+                "prompt": prompt,
+                "num_images": 1,
+                "aspect_ratio": "16:9",
+                "resolution": "1K",
+                "output_format": "jpeg",
+            },
         )
 
-        image_url = response.data[0].url
+        image_url = result["images"][0]["url"]
         logger.info(
-            "DALL-E 3 returned URL for variant %d: %s",
+            "Nano Banana returned URL for variant %d: %s",
             variant_index,
             image_url,
         )
 
-        # Download image bytes from URL
         image_bytes = await self._download_image(image_url)
         return image_bytes
 
     def _build_thumbnail_prompt(
         self, concept: str, style: str, variant_index: int
     ) -> str:
-        """Build the DALL-E 3 prompt for a thumbnail variant.
-
-        Combines the thumbnail concept, channel style, and variant-specific
-        angle instructions into a single prompt.
-
-        Args:
-            concept: The thumbnail concept text from the video script.
-            style: The channel's thumbnail style description.
-            variant_index: Index of this variant for angle variation.
-
-        Returns:
-            A prompt string for DALL-E 3 image generation.
-        """
+        """Build the image generation prompt for a thumbnail variant."""
         angle = _VARIANT_ANGLES[variant_index % len(_VARIANT_ANGLES)]
 
         prompt = (
@@ -180,34 +155,18 @@ class ThumbnailGenerator:
         title: str,
         output_path: Path,
     ) -> None:
-        """Composite a thumbnail with text overlay, vignette, and styling.
-
-        Takes raw image bytes, resizes to 1280x720, adds a dark gradient
-        overlay, draws bold title text with an outline, and saves as JPEG.
-
-        Args:
-            base_image_bytes: Raw image bytes (PNG/JPEG) of the base image.
-            title: Short title text (2-5 words, uppercase) to overlay.
-            output_path: Path to save the final JPEG thumbnail.
-        """
-        # Open and resize base image
+        """Composite a thumbnail with text overlay, vignette, and styling."""
         img = Image.open(io.BytesIO(base_image_bytes))
         img = img.resize((1280, 720), Image.LANCZOS)
         img = img.convert("RGB")
 
-        # Apply subtle vignette / dark gradient overlay at the bottom
         self._apply_vignette(img)
 
-        # Draw text overlay
         draw = ImageDraw.Draw(img)
-
-        # Try to load a bold system font, fall back to default
         font = self._load_font(size=72)
 
-        # Position: center-bottom of the image
         x, y = 640, 580
 
-        # Draw text outline (black) for high contrast
         outline_offsets = [
             (-3, -3), (-3, 3), (3, -3), (3, 3),
             (-3, 0), (3, 0), (0, -3), (0, 3),
@@ -222,10 +181,8 @@ class ThumbnailGenerator:
                 anchor="mm",
             )
 
-        # Draw the main text in white
         draw.text((x, y), title, font=font, fill="white", anchor="mm")
 
-        # Save as high-quality JPEG
         output_path.parent.mkdir(parents=True, exist_ok=True)
         img.save(str(output_path), "JPEG", quality=95)
 
@@ -237,48 +194,27 @@ class ThumbnailGenerator:
         )
 
     def _apply_vignette(self, img: Image.Image) -> None:
-        """Apply a subtle dark gradient overlay to the bottom of the image.
-
-        This improves text readability by darkening the lower portion where
-        the title text is rendered.
-
-        Args:
-            img: PIL Image to modify in place.
-        """
+        """Apply a subtle dark gradient overlay to the bottom of the image."""
         overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
         draw = ImageDraw.Draw(overlay)
 
-        # Draw gradient bands from transparent to semi-opaque black
         width, height = img.size
-        gradient_start = int(height * 0.5)  # start darkening from 50%
+        gradient_start = int(height * 0.5)
 
         for y_pos in range(gradient_start, height):
             progress = (y_pos - gradient_start) / (height - gradient_start)
-            alpha = int(160 * progress)  # max alpha of 160 for subtle effect
+            alpha = int(160 * progress)
             draw.rectangle(
                 [(0, y_pos), (width, y_pos + 1)],
                 fill=(0, 0, 0, alpha),
             )
 
-        # Composite the gradient onto the image
         img_rgba = img.convert("RGBA")
         composited = Image.alpha_composite(img_rgba, overlay)
-
-        # Copy pixels back to the original image
         img.paste(composited.convert("RGB"))
 
     def _load_font(self, size: int = 72) -> ImageFont.FreeTypeFont:
-        """Load a bold system font, falling back to the default if unavailable.
-
-        Tries several common system font paths before falling back to
-        Pillow's built-in default font.
-
-        Args:
-            size: Font size in pixels.
-
-        Returns:
-            A PIL ImageFont object.
-        """
+        """Load a bold system font, falling back to the default if unavailable."""
         font_paths = [
             "/System/Library/Fonts/Helvetica.ttc",
             "/System/Library/Fonts/SFNSDisplay.ttf",
@@ -299,34 +235,19 @@ class ThumbnailGenerator:
         return ImageFont.load_default()
 
     def _extract_short_title(self, full_title: str) -> str:
-        """Extract the most compelling 2-5 words from a video title.
-
-        Strips common filler words (articles, prepositions, question words)
-        and returns the remaining substantive words in uppercase.
-
-        Args:
-            full_title: The full video title string.
-
-        Returns:
-            An uppercase string of 2-5 compelling words.
-        """
-        # Remove any non-alphanumeric characters except spaces and apostrophes
+        """Extract the most compelling 2-5 words from a video title."""
         cleaned = re.sub(r"[^\w\s']", "", full_title)
         words = cleaned.split()
 
-        # Filter out filler words
         substantive = [
             w for w in words if w.lower() not in _FILLER_WORDS
         ]
 
-        # If filtering removed too many words, fall back to original
         if len(substantive) < 2:
             substantive = words
 
-        # Take up to 5 most compelling words (prefer the first substantive ones)
         selected = substantive[:5]
 
-        # Ensure at least 2 words
         if len(selected) < 2 and len(words) >= 2:
             selected = words[:2]
 
@@ -334,14 +255,7 @@ class ThumbnailGenerator:
         return result
 
     async def _download_image(self, url: str) -> bytes:
-        """Download image bytes from a URL.
-
-        Args:
-            url: The image URL to download from.
-
-        Returns:
-            Raw image bytes.
-        """
+        """Download image bytes from a URL."""
         logger.info("Downloading thumbnail image from %s", url)
 
         async with httpx.AsyncClient(timeout=60.0) as client:

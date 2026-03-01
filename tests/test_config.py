@@ -16,8 +16,6 @@ elevenlabs:
   default_voice_id: "JBFqnCBsd6RMkjVDRZzb"
 fal:
   api_key: "test-key"
-openai:
-  api_key: "test-key"
 output_dir: "./output"
 """
         )
@@ -35,8 +33,6 @@ anthropic:
 elevenlabs:
   api_key: "yaml-key"
 fal:
-  api_key: "yaml-key"
-openai:
   api_key: "yaml-key"
 output_dir: "./output"
 """

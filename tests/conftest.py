@@ -4,7 +4,6 @@ from src.config import (
     AnthropicConfig,
     ElevenLabsConfig,
     FalConfig,
-    OpenAIConfig,
     ChannelConfig,
 )
 
@@ -15,7 +14,6 @@ def base_config():
         anthropic=AnthropicConfig(api_key="test-anthropic-key"),
         elevenlabs=ElevenLabsConfig(api_key="test-elevenlabs-key"),
         fal=FalConfig(api_key="test-fal-key"),
-        openai=OpenAIConfig(api_key="test-openai-key"),
     )
 
 

@@ -127,7 +127,6 @@ def _write_config_yaml(base_path: Path) -> Path:
         "anthropic": {"api_key": "test-key"},
         "elevenlabs": {"api_key": "test-key"},
         "fal": {"api_key": "test-key"},
-        "openai": {"api_key": "test-key"},
         "output_dir": str(base_path / "output"),
         "log_level": "WARNING",
     }

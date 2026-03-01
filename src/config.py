@@ -32,12 +32,6 @@ class FalConfig(BaseModel):
     clip_duration: str = "5"
 
 
-class OpenAIConfig(BaseModel):
-    api_key: str = ""
-    model: str = "dall-e-3"
-    size: str = "1792x1024"
-
-
 class YouTubeConfig(BaseModel):
     client_secrets_path: str = "client_secret.json"
     token_path: str = "token.json"
@@ -80,7 +74,6 @@ class PipelineConfig(BaseModel):
     anthropic: AnthropicConfig = AnthropicConfig()
     elevenlabs: ElevenLabsConfig = ElevenLabsConfig()
     fal: FalConfig = FalConfig()
-    openai: OpenAIConfig = OpenAIConfig()
     youtube: YouTubeConfig = YouTubeConfig()
     ffmpeg: FFmpegConfig = FFmpegConfig()
     output_dir: Path = Path("./output")
@@ -102,7 +95,6 @@ def load_config(config_path: Path) -> PipelineConfig:
         "ANTHROPIC_API_KEY": ("anthropic", "api_key"),
         "ELEVENLABS_API_KEY": ("elevenlabs", "api_key"),
         "FAL_KEY": ("fal", "api_key"),
-        "OPENAI_API_KEY": ("openai", "api_key"),
     }
     for env_var, (section, key) in env_overrides.items():
         value = os.environ.get(env_var)
