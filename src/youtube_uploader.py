@@ -47,8 +47,9 @@ class YouTubeUploader:
     upload schedule configuration.
     """
 
-    def __init__(self, config: PipelineConfig) -> None:
+    def __init__(self, config: PipelineConfig, channel: Optional[ChannelConfig] = None) -> None:
         self.config = config
+        self.channel = channel
         self._credentials = None
 
     # ------------------------------------------------------------------
@@ -119,7 +120,15 @@ class YouTubeUploader:
 
         # Set thumbnail if provided
         if thumbnail_path is not None:
-            self._set_thumbnail(service, video_id, thumbnail_path)
+            try:
+                self._set_thumbnail(service, video_id, thumbnail_path)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to set thumbnail for %s: %s. "
+                    "You may need to verify your channel for custom thumbnails.",
+                    video_id,
+                    exc,
+                )
 
         # Determine the result status
         if publish_at:
@@ -331,14 +340,17 @@ class YouTubeUploader:
     def _authenticate(self) -> Credentials:
         """Authenticate with the YouTube API using OAuth2.
 
-        Tries to load saved credentials from the token file first.
-        If missing or expired, launches the OAuth2 installed-app flow
-        to obtain new credentials and saves them for future use.
+        Uses per-channel token files when a channel config is provided,
+        so each YouTube channel gets its own OAuth credentials.  This
+        ensures uploads go to the correct channel.
 
         Returns:
             Valid Google OAuth2 Credentials.
         """
-        token_path = Path(self.config.youtube.token_path)
+        if self.channel and self.channel.youtube_channel_id:
+            token_path = Path("tokens") / f"{self.channel.name}.json"
+        else:
+            token_path = Path(self.config.youtube.token_path)
         client_secrets_path = Path(self.config.youtube.client_secrets_path)
 
         creds: Optional[Credentials] = None

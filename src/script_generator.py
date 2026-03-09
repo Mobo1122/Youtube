@@ -10,7 +10,7 @@ from typing import List
 from anthropic import AsyncAnthropic
 
 from src.config import ChannelConfig, PipelineConfig
-from src.models import TopicIdea, VideoScript
+from src.models import ScriptSegment, TopicIdea, VideoScript
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +23,13 @@ class ScriptGenerator:
         self.client = AsyncAnthropic(api_key=config.anthropic.api_key)
 
     async def generate_script(self, topic: str, channel: ChannelConfig) -> VideoScript:
-        """Build a prompt, call Claude, and parse the JSON response into a VideoScript."""
+        """Build a prompt, call Claude, and parse the JSON response into a VideoScript.
+
+        Routes to multi-call generation for long-form content (>30 minutes).
+        """
+        if channel.video_length_minutes > 30:
+            return await self._generate_long_script(topic, channel)
+
         prompt = self._build_script_prompt(topic, channel)
         raw = await self._call_anthropic(prompt)
         data = json.loads(raw)
@@ -45,6 +51,190 @@ class ScriptGenerator:
         tasks = [self.generate_script(topic, channel) for topic in topics]
         return await asyncio.gather(*tasks)
 
+    async def _generate_long_script(
+        self, topic: str, channel: ChannelConfig
+    ) -> VideoScript:
+        """Generate a long-form script (2-3 hours) via multiple API calls.
+
+        Steps:
+        1. Generate story outline with act summaries
+        2. Generate segments for each act sequentially
+        3. Merge all segments and append CTA
+        """
+        target_minutes = channel.video_length_minutes
+        num_acts = max(3, target_minutes // 30)
+        minutes_per_act = target_minutes / num_acts
+
+        logger.info(
+            "Generating long-form script: %d minutes, %d acts",
+            target_minutes,
+            num_acts,
+        )
+
+        # Step 1: Generate outline
+        outline = await self._generate_outline(topic, channel, num_acts)
+        logger.info(
+            "Outline generated: %s (%d acts)",
+            outline["title"],
+            len(outline["acts"]),
+        )
+
+        # Step 2: Generate segments for each act
+        all_segments: list[dict] = []
+        previous_ending = ""
+
+        for act in outline["acts"]:
+            act_segments = await self._generate_act_segments(
+                topic, channel, outline, act, previous_ending, minutes_per_act
+            )
+            all_segments.extend(act_segments)
+
+            # Keep last paragraph for continuity
+            if act_segments:
+                previous_ending = act_segments[-1].get("narration_text", "")[-300:]
+
+            logger.info(
+                "Act %d complete: %d segments (total so far: %d)",
+                act["act_number"],
+                len(act_segments),
+                len(all_segments),
+            )
+
+        # Step 3: Renumber indices and add CTA
+        for i, seg in enumerate(all_segments):
+            seg["segment_index"] = i
+
+        cta_index = len(all_segments)
+        all_segments.append({
+            "segment_index": cta_index,
+            "segment_type": "cta",
+            "narration_text": (
+                "Thank you for listening tonight. If this story helped you "
+                "drift off, consider leaving a like and subscribing for more "
+                "calming stories. Sweet dreams, and I'll see you next time."
+            ),
+            "visual_description": "Soft fade to dark background with gentle starfield",
+            "duration_estimate_seconds": 15.0,
+        })
+
+        total_duration = sum(s["duration_estimate_seconds"] for s in all_segments)
+
+        return VideoScript(
+            title=outline["title"],
+            description=outline["description"],
+            tags=outline["tags"],
+            script_segments=[ScriptSegment(**s) for s in all_segments],
+            thumbnail_concept=outline["thumbnail_concept"],
+            thumbnail_text=outline.get("thumbnail_text", ""),
+            estimated_total_duration=total_duration,
+        )
+
+    async def _generate_outline(
+        self, topic: str, channel: ChannelConfig, num_acts: int
+    ) -> dict:
+        """Generate story outline with act summaries."""
+        prompt = f"""You are a sleep story writer for the "{channel.niche}" niche.
+
+Channel: {channel.name}
+Target audience: {channel.target_audience}
+Tone: {channel.tone}
+Target length: {channel.video_length_minutes} minutes
+
+Create an outline for a calming sleep story about:
+"{topic}"
+
+The story should be divided into {num_acts} acts of roughly equal length.
+Write in a style that gradually becomes more soothing and repetitive as the story progresses.
+
+Respond with ONLY valid JSON (no markdown fences):
+{{
+  "title": "Compelling YouTube title for a sleep story",
+  "description": "YouTube description with sleep/relaxation keywords",
+  "tags": ["sleep story", "bedtime", "relaxation", ...],
+  "thumbnail_concept": "Calming thumbnail description",
+  "thumbnail_text": "2-5 bold words for the thumbnail overlay (must form a meaningful phrase)",
+  "acts": [
+    {{
+      "act_number": 1,
+      "title": "Act title",
+      "summary": "2-3 sentence summary of what happens in this act. Include key scenes, settings, and emotional beats.",
+      "target_minutes": 30
+    }}
+  ]
+}}"""
+
+        raw = await self._call_anthropic(prompt)
+        return json.loads(raw)
+
+    async def _generate_act_segments(
+        self,
+        topic: str,
+        channel: ChannelConfig,
+        outline: dict,
+        act: dict,
+        previous_ending: str,
+        minutes_per_act: float,
+    ) -> list[dict]:
+        """Generate script segments for a single act."""
+        num_segments = max(3, int(minutes_per_act // 6))
+        seconds_per_segment = (minutes_per_act * 60) / num_segments
+
+        continuity = ""
+        if previous_ending:
+            continuity = f"""
+CONTINUITY — the previous act ended with:
+\"{previous_ending}\"
+Continue seamlessly from this point."""
+
+        outline_summary = "\n".join(
+            f"  Act {a['act_number']}: {a['summary']}" for a in outline["acts"]
+        )
+
+        prompt = f"""You are writing act {act['act_number']} of a sleep story.
+
+STORY: "{topic}"
+TONE: {channel.tone}
+FULL OUTLINE:
+{outline_summary}
+
+THIS ACT: {act['title']}
+{act['summary']}
+{continuity}
+
+Write {num_segments} script segments for this act. Each segment should be approximately {seconds_per_segment:.0f} seconds of narration (~{int(seconds_per_segment * 2)} words at slow sleep-story pace).
+
+STYLE GUIDELINES:
+- Write in a calm, slow-paced narration style suitable for sleep
+- Use gentle, flowing language with longer sentences
+- Include vivid but soothing sensory descriptions
+- Gradually slow the pace as the act progresses
+- Each visual_description should describe a calming scene suitable for a still image with slow Ken Burns animation
+
+Respond with ONLY valid JSON array (no markdown fences):
+[
+  {{
+    "segment_index": 0,
+    "segment_type": "content",
+    "narration_text": "The full narration text for this segment...",
+    "visual_description": "Detailed calming visual description for image generation",
+    "duration_estimate_seconds": {seconds_per_segment:.1f}
+  }}
+]"""
+
+        raw = await self._call_anthropic(prompt)
+        segments = json.loads(raw)
+
+        # Ensure all segments have segment_type
+        for seg in segments:
+            if "segment_type" not in seg:
+                seg["segment_type"] = "content"
+
+        # Mark first segment of act 1 as hook
+        if act["act_number"] == 1 and segments:
+            segments[0]["segment_type"] = "hook"
+
+        return segments
+
     def _build_script_prompt(self, topic: str, channel: ChannelConfig) -> str:
         """Build the prompt for script generation.
 
@@ -64,10 +254,11 @@ Write a complete YouTube video script for the following topic:
 REQUIREMENTS:
 1. Start with a compelling cold open hook (first 5-10 seconds) that grabs attention immediately.
 2. Include pattern interrupts every 60-90 seconds to maintain viewer retention.
-3. End with a clear call-to-action (like, subscribe, comment).
+3. End with a clear call-to-action (like, subscribe, comment) segment with segment_type "cta".
 4. Target a total duration of approximately {channel.video_length_minutes} minutes.
 5. Each segment should have narration text and a detailed visual description.
 6. Include sound effect suggestions where appropriate.
+7. Label each segment with segment_type: "hook" for the opening hook, "cta" for the call-to-action ending, "content" for everything else.
 
 Respond with ONLY valid JSON in this exact format (no markdown fences, no extra text):
 {{
@@ -77,6 +268,7 @@ Respond with ONLY valid JSON in this exact format (no markdown fences, no extra 
   "script_segments": [
     {{
       "segment_index": 0,
+      "segment_type": "hook",
       "narration_text": "The spoken narration for this segment",
       "visual_description": "Detailed description of visuals for this segment",
       "duration_estimate_seconds": 15.0,
@@ -84,6 +276,7 @@ Respond with ONLY valid JSON in this exact format (no markdown fences, no extra 
     }}
   ],
   "thumbnail_concept": "Description of an eye-catching thumbnail",
+  "thumbnail_text": "2-5 bold words for the thumbnail overlay (must form a meaningful phrase)",
   "estimated_total_duration": 480.0
 }}"""
 
@@ -121,6 +314,13 @@ Use "low", "medium", or "high" for estimated_views_potential."""
             max_tokens=self.config.anthropic.max_tokens,
             messages=[{"role": "user", "content": prompt}],
         )
+        if message.stop_reason == "max_tokens":
+            logger.warning(
+                "Anthropic response was truncated (hit max_tokens=%d). "
+                "Consider increasing max_tokens in config.",
+                self.config.anthropic.max_tokens,
+            )
+
         text = message.content[0].text
 
         # Strip markdown code fences if the model wraps JSON in them

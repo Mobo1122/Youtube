@@ -10,6 +10,7 @@ import click
 
 from src.audio_producer import AudioProducer
 from src.config import ChannelConfig, PipelineConfig, load_channel_config, load_config
+from src.description_builder import build_description
 from src.models import (
     AudioAssets,
     PipelineState,
@@ -61,6 +62,7 @@ async def _run_pipeline(
     config: PipelineConfig,
     channel: ChannelConfig,
     upload: bool = False,
+    resume_id: str | None = None,
 ) -> PipelineState:
     """Execute the full video production pipeline for a single topic.
 
@@ -72,11 +74,12 @@ async def _run_pipeline(
         config: The loaded pipeline configuration.
         channel: The loaded channel configuration.
         upload: Whether to upload to YouTube at the end.
+        resume_id: Optional video ID to resume a previous run.
 
     Returns:
         The final PipelineState after all stages complete.
     """
-    video_id = generate_video_id()
+    video_id = resume_id or generate_video_id()
     dirs = ensure_output_dirs(config.output_dir, channel_name, video_id)
     root_dir = dirs["root"]
 
@@ -191,21 +194,44 @@ async def _run_pipeline(
         if state.video_assets is None:
             raise click.ClickException("No video assets available for upload.")
 
-        uploader = YouTubeUploader(config)
+        # Build rich description with chapters, affiliates, and cross-promo
+        description = build_description(script, channel)
+
+        uploader = YouTubeUploader(config, channel=channel)
         upload_result = uploader.upload(
             video_path=state.video_assets.assembled_path,
             title=script.title,
-            description=script.description,
+            description=description,
             tags=script.tags,
             category_id=config.youtube.default_category_id,
             privacy=config.youtube.default_privacy,
             thumbnail_path=state.thumbnails[0].path if state.thumbnails else None,
         )
         state.upload_result = upload_result
+        click.echo(f"  Upload complete: {upload_result.url}")
+
+        # Upload Shorts version if available
+        if state.video_assets.shorts_path and channel.shorts_enabled:
+            click.echo("  Uploading Shorts version...")
+            shorts_title = f"{script.title} #shorts"
+            if len(shorts_title) > 100:
+                shorts_title = f"{script.title[:90]}... #shorts"
+            shorts_result = uploader.upload(
+                video_path=state.video_assets.shorts_path,
+                title=shorts_title,
+                description=(
+                    f"{script.description}\n\n"
+                    f"Watch the full story: https://youtu.be/{upload_result.video_id}"
+                ),
+                tags=script.tags + ["shorts", "sleep story short"],
+                category_id=config.youtube.default_category_id,
+                privacy=config.youtube.default_privacy,
+            )
+            click.echo(f"  Shorts upload complete: {shorts_result.url}")
 
         _mark_stage(state, "youtube_upload", StageStatus.COMPLETED)
         save_pipeline_state(state, root_dir)
-        click.echo(f"  Upload complete: {upload_result.url}")
+        click.echo(f"  All uploads complete.")
 
     # Final save
     save_pipeline_state(state, root_dir)
@@ -272,7 +298,8 @@ def cli() -> None:
 @click.option("--channel", required=True, help="Channel name (must match a channels/<name>.yaml file).")
 @click.option("--config", "config_path", default="config.yaml", help="Path to pipeline config YAML.")
 @click.option("--upload", is_flag=True, default=False, help="Upload the finished video to YouTube.")
-def run(topic: str, channel: str, config_path: str, upload: bool) -> None:
+@click.option("--resume", "resume_id", default=None, help="Resume a previous run by video ID (e.g. 20260306_134457_5e1ce4).")
+def run(topic: str, channel: str, config_path: str, upload: bool, resume_id: str | None) -> None:
     """Run the full single-video pipeline for a given topic."""
     config = load_config(Path(config_path))
     setup_logging(config.log_level)
@@ -283,7 +310,9 @@ def run(topic: str, channel: str, config_path: str, upload: bool) -> None:
     click.echo(f"Starting pipeline for topic: {topic}")
     click.echo(f"Channel: {channel}")
 
-    state = asyncio.run(_run_pipeline(topic, channel, config, channel_cfg, upload=upload))
+    state = asyncio.run(_run_pipeline(
+        topic, channel, config, channel_cfg, upload=upload, resume_id=resume_id,
+    ))
 
     _print_cost_summary(state)
     click.echo("Pipeline complete.")

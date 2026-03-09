@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from src.config import ChannelConfig
 from src.models import TopicIdea, VideoScript
 from src.script_generator import ScriptGenerator
 
@@ -19,6 +20,13 @@ class TestBuildScriptPrompt:
         assert sample_channel.niche in prompt
         assert topic in prompt
         assert str(sample_channel.video_length_minutes) in prompt
+
+    def test_prompt_requests_thumbnail_text(self, base_config, sample_channel):
+        """Prompt should ask for thumbnail_text field."""
+        gen = ScriptGenerator(base_config)
+        prompt = gen._build_script_prompt("Test Topic", sample_channel)
+
+        assert "thumbnail_text" in prompt
 
 
 class TestBuildTopicsPrompt:
@@ -90,3 +98,166 @@ class TestGenerateTopics:
         assert result[0].rank == 1
         assert result[0].topic == "Why SSDs Are Replacing Hard Drives"
         assert result[1].estimated_views_potential == "medium"
+
+
+# ---------------------------------------------------------------------------
+# Test: Long-form multi-call script generation
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def sleep_channel():
+    return ChannelConfig(
+        name="history_sleep",
+        niche="history and civilizations",
+        target_audience="adults seeking calming historical narratives",
+        tone="calm, storytelling, atmospheric",
+        video_length_minutes=150,
+        voice_id="test-voice",
+        music_style="soft ambient",
+    )
+
+
+class TestGenerateLongScript:
+    """Verify multi-call generation for long-form sleep stories."""
+
+    @pytest.mark.asyncio
+    async def test_routes_to_long_script_for_long_videos(
+        self, base_config, sleep_channel
+    ):
+        """Videos >30 min should use _generate_long_script."""
+        gen = ScriptGenerator(base_config)
+
+        with patch.object(
+            gen, "_generate_long_script", new_callable=AsyncMock
+        ) as mock_long:
+            mock_long.return_value = VideoScript(
+                title="Test",
+                description="Test",
+                tags=["test"],
+                script_segments=[],
+                thumbnail_concept="test",
+                estimated_total_duration=9000.0,
+            )
+            await gen.generate_script("Test Topic", sleep_channel)
+
+        mock_long.assert_called_once_with("Test Topic", sleep_channel)
+
+    @pytest.mark.asyncio
+    async def test_short_videos_use_single_call(
+        self, base_config, sample_channel, sample_script_dict
+    ):
+        """Videos <=30 min should NOT use _generate_long_script."""
+        gen = ScriptGenerator(base_config)
+
+        with patch.object(
+            gen, "_generate_long_script", new_callable=AsyncMock
+        ) as mock_long, patch.object(
+            gen, "_call_anthropic", new_callable=AsyncMock,
+            return_value=json.dumps(sample_script_dict),
+        ):
+            await gen.generate_script("Test Topic", sample_channel)
+
+        mock_long.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_long_script_calls_anthropic_multiple_times(
+        self, base_config, sleep_channel
+    ):
+        """Long script should call API: 1 outline + N act batches."""
+        gen = ScriptGenerator(base_config)
+
+        outline_response = json.dumps({
+            "title": "The Fall of Rome",
+            "description": "A sleep story about ancient Rome",
+            "tags": ["sleep", "history", "rome"],
+            "thumbnail_concept": "Ancient Roman ruins at sunset",
+            "acts": [
+                {"act_number": 1, "title": "Act 1", "summary": "The beginning", "target_minutes": 50},
+                {"act_number": 2, "title": "Act 2", "summary": "The middle", "target_minutes": 50},
+                {"act_number": 3, "title": "Act 3", "summary": "The end", "target_minutes": 50},
+            ],
+        })
+
+        act_response = json.dumps([
+            {
+                "segment_index": 0,
+                "segment_type": "content",
+                "narration_text": "Long ago, in the heart of an ancient empire...",
+                "visual_description": "Sweeping view of ancient Roman forum at dusk",
+                "duration_estimate_seconds": 300.0,
+            },
+            {
+                "segment_index": 1,
+                "segment_type": "content",
+                "narration_text": "The marble columns stood tall against the sky...",
+                "visual_description": "Close-up of marble columns with golden light",
+                "duration_estimate_seconds": 300.0,
+            },
+        ])
+
+        call_count = 0
+
+        async def mock_anthropic(prompt):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return outline_response
+            return act_response
+
+        with patch.object(gen, "_call_anthropic", side_effect=mock_anthropic):
+            result = await gen.generate_script("The Fall of Rome", sleep_channel)
+
+        assert isinstance(result, VideoScript)
+        # 1 outline call + 3 act calls = 4 total
+        assert call_count == 4
+        # 3 acts × 2 segments + 1 CTA = 7 segments
+        assert len(result.script_segments) == 7
+        # Indices should be renumbered sequentially
+        indices = [s.segment_index for s in result.script_segments]
+        assert indices == [0, 1, 2, 3, 4, 5, 6]
+        # Last segment should be CTA
+        assert result.script_segments[-1].segment_type == "cta"
+        # First segment should be hook (act 1)
+        assert result.script_segments[0].segment_type == "hook"
+
+    @pytest.mark.asyncio
+    async def test_long_script_has_correct_metadata(
+        self, base_config, sleep_channel
+    ):
+        """Long script should carry title/description/tags from outline."""
+        gen = ScriptGenerator(base_config)
+
+        outline_response = json.dumps({
+            "title": "Journey Through Ancient Egypt",
+            "description": "A calming exploration of the Nile",
+            "tags": ["egypt", "sleep", "history"],
+            "thumbnail_concept": "Pyramids under moonlight",
+            "acts": [
+                {"act_number": 1, "title": "Act 1", "summary": "The Nile", "target_minutes": 150},
+            ],
+        })
+
+        act_response = json.dumps([
+            {
+                "segment_index": 0,
+                "segment_type": "content",
+                "narration_text": "The warm desert wind...",
+                "visual_description": "Golden sand dunes at sunset",
+                "duration_estimate_seconds": 300.0,
+            },
+        ])
+
+        responses = iter([outline_response, act_response])
+
+        with patch.object(
+            gen, "_call_anthropic", new_callable=AsyncMock,
+            side_effect=lambda p: next(responses),
+        ):
+            result = await gen.generate_script(
+                "Ancient Egypt", sleep_channel
+            )
+
+        assert result.title == "Journey Through Ancient Egypt"
+        assert result.description == "A calming exploration of the Nile"
+        assert "egypt" in result.tags
+        assert result.thumbnail_concept == "Pyramids under moonlight"

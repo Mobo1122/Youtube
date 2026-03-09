@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 class AnthropicConfig(BaseModel):
     api_key: str = ""
     model: str = "claude-sonnet-4-5-20250929"
-    max_tokens: int = 4096
+    max_tokens: int = 16384
 
 
 class ElevenLabsConfig(BaseModel):
@@ -27,9 +27,8 @@ class ElevenLabsConfig(BaseModel):
 
 class FalConfig(BaseModel):
     api_key: str = ""
-    kling_model: str = "fal-ai/kling-video/v2.1/master/text-to-video"
+    image_model: str = "fal-ai/flux/schnell"
     max_retries: int = 3
-    clip_duration: str = "5"
 
 
 class YouTubeConfig(BaseModel):
@@ -68,6 +67,7 @@ class ChannelConfig(BaseModel):
     upload_schedule: UploadSchedule = UploadSchedule()
     sfx_enabled: bool = True
     shorts_enabled: bool = True
+    youtube_channel_id: Optional[str] = None
 
 
 class PipelineConfig(BaseModel):

@@ -834,4 +834,12 @@ class TestRunWithUploadFlag:
         ])
 
         assert result.exit_code == 0, f"CLI failed: {result.output}\n{result.exception}"
-        mock_uploader.upload.assert_called_once()
+        # Main video + Shorts = 2 upload calls
+        assert mock_uploader.upload.call_count == 2
+        # First call should be the main video
+        first_call = mock_uploader.upload.call_args_list[0]
+        assert first_call.kwargs["video_path"] == video_assets.assembled_path
+        # Second call should be the Shorts version
+        second_call = mock_uploader.upload.call_args_list[1]
+        assert second_call.kwargs["video_path"] == video_assets.shorts_path
+        assert "#shorts" in second_call.kwargs["title"]

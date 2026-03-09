@@ -29,7 +29,8 @@ def _make_script() -> VideoScript:
                 "duration_estimate_seconds": 10.0,
             },
         ],
-        thumbnail_concept="Glowing CPU chip with visible cache layers, text 'THE SECRET INSIDE'",
+        thumbnail_concept="Glowing CPU chip with visible cache layers",
+        thumbnail_text="The Secret Inside",
         estimated_total_duration=10.0,
     )
 
@@ -67,18 +68,18 @@ def _create_test_image_bytes(width: int = 1792, height: int = 1024) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# Test: _build_thumbnail_prompt includes concept and style
+# Test: _build_thumbnail_prompt includes concept, style, and title text
 # ---------------------------------------------------------------------------
 
 class TestBuildThumbnailPrompt:
-    """Verify prompt includes concept text and channel style."""
+    """Verify prompt includes concept text, channel style, and title text."""
 
     def test_prompt_includes_concept(self, base_config):
         gen = ThumbnailGenerator(base_config)
         concept = "Glowing CPU chip with visible cache layers"
         style = "bold, high-contrast, tech-themed"
 
-        prompt = gen._build_thumbnail_prompt(concept, style, variant_index=0)
+        prompt = gen._build_thumbnail_prompt(concept, style, "Secret Inside", variant_index=0)
 
         assert "Glowing CPU chip" in prompt
         assert "cache layers" in prompt
@@ -88,18 +89,27 @@ class TestBuildThumbnailPrompt:
         concept = "A robot exploring space"
         style = "cinematic, dramatic lighting"
 
-        prompt = gen._build_thumbnail_prompt(concept, style, variant_index=0)
+        prompt = gen._build_thumbnail_prompt(concept, style, "Robot Space", variant_index=0)
 
         assert "cinematic" in prompt
         assert "dramatic lighting" in prompt
+
+    def test_prompt_includes_title_text(self, base_config):
+        gen = ThumbnailGenerator(base_config)
+        concept = "A futuristic cityscape"
+        style = "neon colors"
+
+        prompt = gen._build_thumbnail_prompt(concept, style, "Future City", variant_index=0)
+
+        assert "FUTURE CITY" in prompt
 
     def test_prompt_varies_by_variant_index(self, base_config):
         gen = ThumbnailGenerator(base_config)
         concept = "A futuristic cityscape"
         style = "neon colors"
 
-        prompt_0 = gen._build_thumbnail_prompt(concept, style, variant_index=0)
-        prompt_1 = gen._build_thumbnail_prompt(concept, style, variant_index=1)
+        prompt_0 = gen._build_thumbnail_prompt(concept, style, "Future City", variant_index=0)
+        prompt_1 = gen._build_thumbnail_prompt(concept, style, "Future City", variant_index=1)
 
         # Both should include concept and style
         assert "futuristic cityscape" in prompt_0
@@ -110,75 +120,75 @@ class TestBuildThumbnailPrompt:
     def test_prompt_is_nonempty_string(self, base_config):
         gen = ThumbnailGenerator(base_config)
 
-        prompt = gen._build_thumbnail_prompt("any concept", "any style", 0)
+        prompt = gen._build_thumbnail_prompt("any concept", "any style", "Any Text", 0)
 
         assert isinstance(prompt, str)
         assert len(prompt) > 20  # should be a meaningful prompt
 
 
 # ---------------------------------------------------------------------------
-# Test: _composite_thumbnail creates a text overlay on the image
+# Test: _save_thumbnail creates a properly sized JPEG
 # ---------------------------------------------------------------------------
 
-class TestCompositeThumbnailTextOverlay:
-    """Test Pillow compositing creates text overlay on a real image."""
+class TestSaveThumbnail:
+    """Test that _save_thumbnail resizes and saves as JPEG."""
 
-    def test_composite_creates_jpeg_file(self, base_config, tmp_path):
+    def test_creates_jpeg_file(self, base_config, tmp_path):
         gen = ThumbnailGenerator(base_config)
         image_bytes = _create_test_image_bytes()
         output_path = tmp_path / "thumb_test.jpg"
 
-        gen._composite_thumbnail(image_bytes, "CACHE SECRET", output_path)
+        gen._save_thumbnail(image_bytes, output_path)
 
         assert output_path.exists()
-        # Verify it's a valid JPEG image
         img = Image.open(output_path)
         assert img.format == "JPEG"
 
-    def test_composite_output_is_1280x720(self, base_config, tmp_path):
+    def test_output_is_1280x720(self, base_config, tmp_path):
         gen = ThumbnailGenerator(base_config)
         image_bytes = _create_test_image_bytes()
         output_path = tmp_path / "thumb_size.jpg"
 
-        gen._composite_thumbnail(image_bytes, "TEST TITLE", output_path)
+        gen._save_thumbnail(image_bytes, output_path)
 
         img = Image.open(output_path)
         assert img.size == (1280, 720)
 
-    def test_composite_modifies_image_with_text(self, base_config, tmp_path):
-        """Verify the composited image differs from a plain resize (text was drawn)."""
-        gen = ThumbnailGenerator(base_config)
-        image_bytes = _create_test_image_bytes()
 
-        # Create the composited thumbnail
-        output_with_text = tmp_path / "with_text.jpg"
-        gen._composite_thumbnail(image_bytes, "BIG TITLE", output_with_text)
+# ---------------------------------------------------------------------------
+# Test: _extract_short_title pulls 2-4 impactful words (fallback)
+# ---------------------------------------------------------------------------
 
-        # Create a plain resized version for comparison
-        import io
-        plain_img = Image.open(io.BytesIO(image_bytes))
-        plain_img = plain_img.resize((1280, 720), Image.LANCZOS)
-        plain_path = tmp_path / "plain.jpg"
-        plain_img.save(plain_path, "JPEG", quality=95)
+class TestExtractShortTitle:
+    """Verify short title extraction for thumbnail text."""
 
-        # The composited image should differ from plain (text overlay changes pixels)
-        composited_data = output_with_text.read_bytes()
-        plain_data = plain_path.read_bytes()
-        assert composited_data != plain_data
-
-    def test_composite_handles_long_title(self, base_config, tmp_path):
-        """Verify compositing works even with a very long title string."""
-        gen = ThumbnailGenerator(base_config)
-        image_bytes = _create_test_image_bytes()
-        output_path = tmp_path / "long_title.jpg"
-
-        gen._composite_thumbnail(
-            image_bytes, "THIS IS A VERY LONG TITLE TEXT", output_path
+    def test_removes_pipe_suffix(self):
+        result = ThumbnailGenerator._extract_short_title(
+            "The Art of Letting Go | 150 Min Sleep Story"
         )
+        assert "Sleep Story" not in result
+        assert "Letting Go" in result
 
-        assert output_path.exists()
-        img = Image.open(output_path)
-        assert img.size == (1280, 720)
+    def test_removes_dash_suffix(self):
+        result = ThumbnailGenerator._extract_short_title(
+            "Ancient Rome — A Sleep Story for Deep Rest"
+        )
+        assert "Sleep Story" not in result
+
+    def test_removes_filler_words(self):
+        result = ThumbnailGenerator._extract_short_title(
+            "The Secret of the Universe"
+        )
+        assert "The" not in result.split()
+        assert "of" not in result.split()
+        assert "Secret" in result
+        assert "Universe" in result
+
+    def test_returns_max_4_words(self):
+        result = ThumbnailGenerator._extract_short_title(
+            "Super Long Title Many Important Words Here Today"
+        )
+        assert len(result.split()) <= 4
 
 
 # ---------------------------------------------------------------------------
@@ -263,66 +273,3 @@ class TestGeneratesMultipleVariants:
         # All thumbnails should be under the thumbnails directory
         for variant in result:
             assert str(variant.path).startswith(str(dirs["thumbnails"]))
-
-
-# ---------------------------------------------------------------------------
-# Test: _extract_short_title shortens titles correctly
-# ---------------------------------------------------------------------------
-
-class TestExtractShortTitle:
-    """Verify title shortening logic produces 2-5 words."""
-
-    def test_short_title_max_five_words(self, base_config):
-        gen = ThumbnailGenerator(base_config)
-
-        result = gen._extract_short_title(
-            "Why CPUs Need Cache Memory For Modern Computing"
-        )
-
-        word_count = len(result.split())
-        assert word_count <= 5
-
-    def test_short_title_min_two_words(self, base_config):
-        gen = ThumbnailGenerator(base_config)
-
-        result = gen._extract_short_title("Understanding Computers")
-
-        word_count = len(result.split())
-        assert word_count >= 2
-
-    def test_short_title_returns_uppercase(self, base_config):
-        gen = ThumbnailGenerator(base_config)
-
-        result = gen._extract_short_title("Why CPUs Need Cache Memory")
-
-        assert result == result.upper()
-
-    def test_short_title_nonempty(self, base_config):
-        gen = ThumbnailGenerator(base_config)
-
-        result = gen._extract_short_title("A Simple Title")
-
-        assert len(result) > 0
-        assert isinstance(result, str)
-
-    def test_short_title_from_long_title(self, base_config):
-        gen = ThumbnailGenerator(base_config)
-
-        result = gen._extract_short_title(
-            "The Complete Beginner's Guide To Understanding How Modern CPU Cache Memory Works In 2024"
-        )
-
-        word_count = len(result.split())
-        assert 2 <= word_count <= 5
-
-    def test_short_title_strips_filler_words(self, base_config):
-        """Short title should prefer substantive words over filler."""
-        gen = ThumbnailGenerator(base_config)
-
-        result = gen._extract_short_title("Why The CPUs Need Cache Memory")
-
-        # Should not start with a common filler word like "Why" or "The"
-        # (implementation may vary, but the result should be compelling)
-        assert len(result) > 0
-        word_count = len(result.split())
-        assert 2 <= word_count <= 5

@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import io
 import logging
-import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
 import httpx
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 
 from src.config import ChannelConfig, PipelineConfig
 from src.models import ThumbnailVariant, VideoScript
@@ -27,17 +26,6 @@ _VARIANT_ANGLES = [
     "Use a bold, graphic-design style with abstract shapes and strong contrast.",
 ]
 
-# Common filler / low-impact words to strip from short titles
-_FILLER_WORDS = {
-    "a", "an", "the", "is", "are", "was", "were", "be", "been",
-    "why", "how", "what", "when", "where", "who", "which",
-    "to", "for", "of", "in", "on", "at", "by", "and", "or",
-    "but", "not", "with", "from", "its", "it", "this", "that",
-    "do", "does", "did", "has", "have", "had", "will", "would",
-    "can", "could", "should", "shall", "may", "might", "your",
-    "you", "we", "they", "i", "my", "our", "their", "about",
-}
-
 try:
     import fal_client
 except ImportError:
@@ -45,12 +33,10 @@ except ImportError:
 
 
 class ThumbnailGenerator:
-    """Generates YouTube thumbnail variants using Nano Banana (via FAL) and Pillow compositing.
+    """Generates YouTube thumbnail variants using Nano Banana (via FAL).
 
     Each call to generate() produces 2-3 thumbnail variants with:
-    - AI-generated base images matching the video's thumbnail concept
-    - Bold title text overlay (2-5 compelling words)
-    - High-contrast colors and subtle vignette effect
+    - AI-generated images with text baked into the scene
     - Final output as 1280x720 JPEG at quality=95
     """
 
@@ -64,10 +50,10 @@ class ThumbnailGenerator:
         channel: ChannelConfig,
     ) -> List[ThumbnailVariant]:
         """Generate 2-3 thumbnail variants for the video."""
-        short_title = self._extract_short_title(script.title)
         concept = script.thumbnail_concept
         style = channel.thumbnail_style or ""
         thumbnails_dir = dirs["thumbnails"]
+        short_title = script.thumbnail_text or self._extract_short_title(script.title)
 
         variants: List[ThumbnailVariant] = []
 
@@ -80,7 +66,9 @@ class ThumbnailGenerator:
             )
 
             try:
-                base_image_bytes = await self._generate_base_image(concept, style, i)
+                base_image_bytes = await self._generate_base_image(
+                    concept, style, short_title, i
+                )
             except Exception as exc:
                 logger.error(
                     "Failed to generate base image for variant %d: %s", i, exc
@@ -88,7 +76,7 @@ class ThumbnailGenerator:
                 raise
 
             output_path = thumbnails_dir / f"thumbnail_{i:02d}.jpg"
-            self._composite_thumbnail(base_image_bytes, short_title, output_path)
+            self._save_thumbnail(base_image_bytes, output_path)
 
             variant = ThumbnailVariant(variant_index=i, path=output_path)
             variants.append(variant)
@@ -100,10 +88,10 @@ class ThumbnailGenerator:
         return variants
 
     async def _generate_base_image(
-        self, concept: str, style: str, variant_index: int
+        self, concept: str, style: str, title_text: str, variant_index: int
     ) -> bytes:
-        """Generate a base thumbnail image using Nano Banana Pro via FAL."""
-        prompt = self._build_thumbnail_prompt(concept, style, variant_index)
+        """Generate a thumbnail image with text baked in using Nano Banana Pro via FAL."""
+        prompt = self._build_thumbnail_prompt(concept, style, title_text, variant_index)
 
         logger.info(
             "Calling Nano Banana Pro for variant %d (prompt: %.100s...)",
@@ -133,13 +121,19 @@ class ThumbnailGenerator:
         return image_bytes
 
     def _build_thumbnail_prompt(
-        self, concept: str, style: str, variant_index: int
+        self, concept: str, style: str, title_text: str, variant_index: int
     ) -> str:
-        """Build the image generation prompt for a thumbnail variant."""
+        """Build the image generation prompt for a thumbnail variant.
+
+        The prompt instructs the AI to render the title text as part of the image
+        so it looks naturally integrated rather than overlaid.
+        """
         angle = _VARIANT_ANGLES[variant_index % len(_VARIANT_ANGLES)]
 
         prompt = (
-            f"YouTube thumbnail image, no text or letters in the image. "
+            f"YouTube thumbnail image with bold, stylized text \"{title_text.upper()}\" "
+            f"rendered as part of the design — the text should look integrated into "
+            f"the scene, not pasted on. "
             f"Concept: {concept}. "
             f"Style: {style}. "
             f"{angle} "
@@ -149,110 +143,42 @@ class ThumbnailGenerator:
 
         return prompt
 
-    def _composite_thumbnail(
+    def _save_thumbnail(
         self,
         base_image_bytes: bytes,
-        title: str,
         output_path: Path,
     ) -> None:
-        """Composite a thumbnail with text overlay, vignette, and styling."""
+        """Resize the AI-generated image to 1280x720 and save as JPEG."""
         img = Image.open(io.BytesIO(base_image_bytes))
         img = img.resize((1280, 720), Image.LANCZOS)
         img = img.convert("RGB")
-
-        self._apply_vignette(img)
-
-        draw = ImageDraw.Draw(img)
-        font = self._load_font(size=72)
-
-        x, y = 640, 580
-
-        outline_offsets = [
-            (-3, -3), (-3, 3), (3, -3), (3, 3),
-            (-3, 0), (3, 0), (0, -3), (0, 3),
-            (-2, -2), (-2, 2), (2, -2), (2, 2),
-        ]
-        for dx, dy in outline_offsets:
-            draw.text(
-                (x + dx, y + dy),
-                title,
-                font=font,
-                fill="black",
-                anchor="mm",
-            )
-
-        draw.text((x, y), title, font=font, fill="white", anchor="mm")
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         img.save(str(output_path), "JPEG", quality=95)
 
         logger.info(
-            "Composited thumbnail saved: %s (%dx%d)",
+            "Thumbnail saved: %s (%dx%d)",
             output_path,
             img.width,
             img.height,
         )
 
-    def _apply_vignette(self, img: Image.Image) -> None:
-        """Apply a subtle dark gradient overlay to the bottom of the image."""
-        overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
+    @staticmethod
+    def _extract_short_title(title: str) -> str:
+        """Extract 2-5 compelling words from a video title.
 
-        width, height = img.size
-        gradient_start = int(height * 0.5)
-
-        for y_pos in range(gradient_start, height):
-            progress = (y_pos - gradient_start) / (height - gradient_start)
-            alpha = int(160 * progress)
-            draw.rectangle(
-                [(0, y_pos), (width, y_pos + 1)],
-                fill=(0, 0, 0, alpha),
-            )
-
-        img_rgba = img.convert("RGBA")
-        composited = Image.alpha_composite(img_rgba, overlay)
-        img.paste(composited.convert("RGB"))
-
-    def _load_font(self, size: int = 72) -> ImageFont.FreeTypeFont:
-        """Load a bold system font, falling back to the default if unavailable."""
-        font_paths = [
-            "/System/Library/Fonts/Helvetica.ttc",
-            "/System/Library/Fonts/SFNSDisplay.ttf",
-            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        ]
-
-        for font_path in font_paths:
-            try:
-                return ImageFont.truetype(font_path, size=size)
-            except (OSError, IOError):
-                continue
-
-        logger.warning(
-            "No system fonts found, using Pillow default font"
-        )
-        return ImageFont.load_default()
-
-    def _extract_short_title(self, full_title: str) -> str:
-        """Extract the most compelling 2-5 words from a video title."""
-        cleaned = re.sub(r"[^\w\s']", "", full_title)
-        words = cleaned.split()
-
-        substantive = [
-            w for w in words if w.lower() not in _FILLER_WORDS
-        ]
-
-        if len(substantive) < 2:
-            substantive = words
-
-        selected = substantive[:5]
-
-        if len(selected) < 2 and len(words) >= 2:
-            selected = words[:2]
-
-        result = " ".join(selected).upper()
-        return result
+        Used as fallback when thumbnail_text is not set on the script.
+        """
+        # Remove common suffixes like "| 150 Min Sleep Story..."
+        core = title.split("|")[0].split("—")[0].strip()
+        # Remove filler words and keep impactful ones
+        filler = {
+            "the", "a", "an", "of", "for", "and", "in", "to", "is",
+            "how", "why", "what", "with", "your", "that", "this",
+        }
+        words = [w for w in core.split() if w.lower() not in filler]
+        # Take up to 4 words
+        return " ".join(words[:4]) if words else core
 
     async def _download_image(self, url: str) -> bytes:
         """Download image bytes from a URL."""

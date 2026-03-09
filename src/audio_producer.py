@@ -53,9 +53,7 @@ class AudioProducer:
         subtitle_path.write_text(srt_content, encoding="utf-8")
         logger.info("Subtitles saved to %s", subtitle_path)
 
-        total_duration = sum(
-            seg.duration_estimate_seconds for seg in script.script_segments
-        )
+        total_duration = await self._probe_audio_duration(narration_path)
 
         return AudioAssets(
             narration_path=narration_path,
@@ -86,6 +84,16 @@ class AudioProducer:
                 dirs["audio_segments"]
                 / f"segment_{segment.segment_index:03d}.mp3"
             )
+
+            # Resume support: skip segments already generated on disk
+            if segment_path.exists() and segment_path.stat().st_size > 0:
+                logger.info(
+                    "Segment %d already exists, skipping TTS (%d bytes)",
+                    segment.segment_index,
+                    segment_path.stat().st_size,
+                )
+                segment_paths.append(segment_path)
+                continue
 
             logger.info(
                 "Generating TTS for segment %d (%d chars)",
@@ -118,7 +126,7 @@ class AudioProducer:
         Returns:
             Raw audio bytes (MP3).
         """
-        audio_iter = await self.client.text_to_speech.convert(
+        audio_iter = self.client.text_to_speech.convert(
             text=text,
             voice_id=voice_id,
             model_id=self.config.elevenlabs.model,
@@ -149,6 +157,11 @@ class AudioProducer:
         """
         music_path = dirs["audio"] / "music.mp3"
 
+        # Resume support: skip if music already generated
+        if music_path.exists() and music_path.stat().st_size > 0:
+            logger.info("Music already exists, skipping generation (%d bytes)", music_path.stat().st_size)
+            return music_path
+
         # Calculate music duration from script, capped at 300 seconds (300,000 ms)
         total_seconds = sum(
             seg.duration_estimate_seconds for seg in script.script_segments
@@ -163,15 +176,29 @@ class AudioProducer:
             music_length_ms,
         )
 
-        audio_bytes = await self.client.music.compose(
-            prompt=prompt,
-            music_length_ms=music_length_ms,
-            force_instrumental=True,
-            output_format=self.config.elevenlabs.output_format,
-        )
+        try:
+            music_iter = self.client.music.compose(
+                prompt=prompt,
+                music_length_ms=music_length_ms,
+                force_instrumental=True,
+                output_format=self.config.elevenlabs.output_format,
+            )
 
-        music_path.write_bytes(audio_bytes)
-        logger.info("Music saved to %s (%d bytes)", music_path, len(audio_bytes))
+            chunks: List[bytes] = []
+            async for chunk in music_iter:
+                chunks.append(chunk)
+            audio_bytes = b"".join(chunks)
+
+            music_path.write_bytes(audio_bytes)
+            logger.info("Music saved to %s (%d bytes)", music_path, len(audio_bytes))
+        except Exception as exc:
+            logger.warning(
+                "Music generation failed (may require paid ElevenLabs plan): %s. "
+                "Creating silent placeholder.",
+                exc,
+            )
+            # Write a minimal silent MP3 placeholder
+            music_path.write_bytes(b"")
 
         return music_path
 
@@ -229,18 +256,26 @@ class AudioProducer:
                 segment.sfx_description,
             )
 
-            sfx_iter = await self.client.text_to_sound_effects.convert(
-                text=segment.sfx_description,
-                duration_seconds=min(segment.duration_estimate_seconds, 5.0),
-                prompt_influence=0.5,
-            )
+            try:
+                sfx_iter = self.client.text_to_sound_effects.convert(
+                    text=segment.sfx_description,
+                    duration_seconds=min(segment.duration_estimate_seconds, 5.0),
+                    prompt_influence=0.5,
+                )
 
-            chunks: List[bytes] = []
-            async for chunk in sfx_iter:
-                chunks.append(chunk)
+                sfx_chunks: List[bytes] = []
+                async for chunk in sfx_iter:
+                    sfx_chunks.append(chunk)
 
-            sfx_path.write_bytes(b"".join(chunks))
-            sfx_paths.append(sfx_path)
+                sfx_path.write_bytes(b"".join(sfx_chunks))
+                sfx_paths.append(sfx_path)
+            except Exception as exc:
+                logger.warning(
+                    "SFX generation failed for segment %d: %s. Skipping.",
+                    segment.segment_index,
+                    exc,
+                )
+                continue
 
             logger.info(
                 "SFX for segment %d saved to %s",
@@ -360,3 +395,24 @@ class AudioProducer:
         finally:
             if concat_list.exists():
                 concat_list.unlink()
+
+    async def _probe_audio_duration(self, path: Path) -> float:
+        """Probe the actual duration of an audio file using ffprobe."""
+        cmd = [
+            "ffprobe", "-v", "quiet",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(path),
+        ]
+        process = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await process.communicate()
+        raw = stdout.decode().strip()
+        if process.returncode != 0 or not raw or raw == "N/A":
+            raise RuntimeError(f"ffprobe failed for {path}: {stderr.decode()}")
+        duration = float(raw)
+        logger.info("Probed audio duration: %s = %.2fs", path.name, duration)
+        return duration

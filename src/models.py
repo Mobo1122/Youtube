@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -11,9 +11,10 @@ class ScriptSegment(BaseModel):
     """A single segment of the video script."""
 
     segment_index: int
+    segment_type: Literal["hook", "content", "cta"] = "content"
     narration_text: str
     visual_description: str
-    duration_estimate_seconds: float = Field(ge=3.0, le=60.0)
+    duration_estimate_seconds: float = Field(ge=3.0, le=600.0)
     sfx_description: Optional[str] = None
 
 
@@ -25,6 +26,7 @@ class VideoScript(BaseModel):
     tags: List[str]
     script_segments: List[ScriptSegment]
     thumbnail_concept: str
+    thumbnail_text: str = ""
     estimated_total_duration: float
 
 

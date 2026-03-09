@@ -182,9 +182,14 @@ class TestProduceMusic:
 
         fake_music_bytes = b"\xff\xfb\x90\x00" + b"\x00" * 200
 
+        async def fake_music_iter(**kwargs):
+            yield fake_music_bytes
+
         ap.client = MagicMock()
         ap.client.music = MagicMock()
-        ap.client.music.compose = AsyncMock(return_value=fake_music_bytes)
+        ap.client.music.compose = MagicMock(
+            side_effect=lambda **kwargs: fake_music_iter(**kwargs)
+        )
 
         music_path = await ap._produce_music(script, dirs, sample_channel)
 
@@ -217,19 +222,13 @@ class TestProduceSfx:
 
         fake_sfx_bytes = b"\xff\xfb\x90\x00" + b"\x00" * 50
 
-        async def fake_sfx_iter(*args, **kwargs):
+        async def fake_sfx_iter(**kwargs):
             yield fake_sfx_bytes
-
-        async def make_sfx_iter(*args, **kwargs):
-            """Return a fresh async iterator for each SFX call."""
-            async def _iter():
-                yield fake_sfx_bytes
-            return _iter()
 
         ap.client = MagicMock()
         ap.client.text_to_sound_effects = MagicMock()
         ap.client.text_to_sound_effects.convert = MagicMock(
-            side_effect=lambda **kwargs: make_sfx_iter(**kwargs)
+            side_effect=lambda **kwargs: fake_sfx_iter(**kwargs)
         )
 
         sfx_paths = await ap._produce_sfx(script, dirs, sample_channel)
@@ -305,7 +304,9 @@ class TestProduceOrchestration:
             ap, "_produce_sfx", new_callable=AsyncMock, return_value=sfx_paths
         ) as mock_sfx, patch.object(
             ap, "_concatenate_audio_files", new_callable=AsyncMock
-        ) as mock_concat:
+        ) as mock_concat, patch.object(
+            ap, "_probe_audio_duration", new_callable=AsyncMock, return_value=19.0
+        ) as mock_probe:
             result = await ap.produce(script, dirs, sample_channel)
 
         assert isinstance(result, AudioAssets)
@@ -314,8 +315,44 @@ class TestProduceOrchestration:
         assert result.music_path == music_path
         assert len(result.sfx_paths) == 2
         assert result.subtitle_path.suffix == ".srt"
-        assert result.total_duration_seconds > 0
+        assert result.total_duration_seconds == 19.0
 
         mock_narration.assert_called_once()
         mock_music.assert_called_once()
         mock_sfx.assert_called_once()
+        mock_probe.assert_called_once_with(dirs["audio"] / "narration.mp3")
+
+
+# ---------------------------------------------------------------------------
+# Test: _probe_audio_duration
+# ---------------------------------------------------------------------------
+
+class TestProbeAudioDuration:
+    """Verify ffprobe integration for audio duration probing."""
+
+    async def test_probe_returns_duration(self, base_config, tmp_path):
+        ap = AudioProducer(base_config)
+        audio_file = tmp_path / "narration.mp3"
+        audio_file.write_bytes(b"\x00" * 100)
+
+        mock_process = AsyncMock()
+        mock_process.returncode = 0
+        mock_process.communicate = AsyncMock(return_value=(b"524.4\n", b""))
+
+        with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=mock_process):
+            result = await ap._probe_audio_duration(audio_file)
+
+        assert result == 524.4
+
+    async def test_probe_raises_on_failure(self, base_config, tmp_path):
+        ap = AudioProducer(base_config)
+        audio_file = tmp_path / "narration.mp3"
+        audio_file.write_bytes(b"\x00" * 100)
+
+        mock_process = AsyncMock()
+        mock_process.returncode = 1
+        mock_process.communicate = AsyncMock(return_value=(b"", b"error"))
+
+        with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=mock_process):
+            with pytest.raises(RuntimeError, match="ffprobe failed"):
+                await ap._probe_audio_duration(audio_file)

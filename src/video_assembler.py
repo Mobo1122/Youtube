@@ -51,6 +51,16 @@ class VideoAssembler:
         concat_path = video_dir / "concat.mp4"
         await self._concatenate_clips(clips, concat_path)
 
+        # Stage 1.5: Fix duration mismatch between video and audio
+        concat_duration = await self._probe_video_duration(concat_path)
+        strategy = self._duration_strategy(
+            concat_duration, audio.total_duration_seconds
+        )
+        if strategy["action"] != "none":
+            fixed_path = video_dir / "duration_fixed.mp4"
+            await self._apply_duration_fix(concat_path, fixed_path, strategy)
+            concat_path = fixed_path
+
         # Stage 2: Mix audio (narration + music at reduced volume)
         mixed_path = video_dir / "mixed.mp4"
         await self._mix_audio(concat_path, audio, mixed_path)
@@ -164,28 +174,31 @@ class VideoAssembler:
     async def _burn_subtitles(
         self, video: Path, srt_path: Path, output: Path
     ) -> None:
-        """Burn SRT subtitles into the video using the ffmpeg subtitles filter.
+        """Embed subtitles as a soft ``mov_text`` track.
 
-        Applies white text with a dark outline, positioned at the bottom third
-        of the screen (Alignment=2), using the configured font size.
+        YouTube auto-detects soft subtitle tracks and offers them to viewers
+        in the CC menu.  The ``-shortest`` flag ensures the output duration
+        matches the video/audio streams rather than the potentially longer
+        SRT timestamps.
 
         Args:
             video: Input video file.
             srt_path: Path to the SRT subtitle file.
-            output: Destination path for the output video with burned-in subtitles.
+            output: Destination path for the output video with subtitles.
         """
-        filter_str = self._build_subtitle_filter(srt_path)
-
-        cmd = [
+        embed_cmd = [
             "ffmpeg", "-y",
             "-i", str(video),
-            "-vf", filter_str,
-            "-c:v", self.config.ffmpeg.video_codec,
+            "-i", str(srt_path),
+            "-c:v", "copy",
             "-c:a", "copy",
+            "-c:s", "mov_text",
+            "-metadata:s:s:0", "language=eng",
+            "-shortest",
             str(output),
         ]
 
-        await self._run_ffmpeg(cmd, "burn subtitles")
+        await self._run_ffmpeg(embed_cmd, "embed subtitles")
 
     async def _create_shorts_version(
         self, video: Path, output: Path
@@ -240,15 +253,91 @@ class VideoAssembler:
             # Video is longer than audio -- trim video
             return {"action": "trim", "target_duration": audio_dur}
 
+    async def _probe_video_duration(self, path: Path) -> float:
+        """Probe the actual duration of a video file using ffprobe.
+
+        Args:
+            path: Path to the video file.
+
+        Returns:
+            Duration in seconds.
+
+        Raises:
+            RuntimeError: If ffprobe fails or returns unusable output.
+        """
+        cmd = [
+            "ffprobe", "-v", "quiet",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(path),
+        ]
+
+        process = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await process.communicate()
+
+        raw = stdout.decode().strip()
+        if process.returncode != 0 or not raw or raw == "N/A":
+            raise RuntimeError(
+                f"ffprobe failed for {path}: {stderr.decode()}"
+            )
+
+        duration = float(raw)
+        logger.info("Probed video duration: %s = %.2fs", path.name, duration)
+        return duration
+
+    async def _apply_duration_fix(
+        self,
+        video: Path,
+        output: Path,
+        strategy: Dict[str, object],
+    ) -> None:
+        """Apply a duration fix based on the strategy from _duration_strategy.
+
+        Args:
+            video: Input video file.
+            output: Destination path for the fixed video.
+            strategy: Dict with "action" and "target_duration" keys.
+        """
+        action = strategy["action"]
+        target = strategy["target_duration"]
+
+        if action == "none":
+            return
+
+        if action == "trim":
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", str(video),
+                "-t", str(target),
+                "-c", "copy",
+                str(output),
+            ]
+            await self._run_ffmpeg(cmd, f"trim video to {target:.1f}s")
+
+        elif action == "loop":
+            cmd = [
+                "ffmpeg", "-y",
+                "-stream_loop", "-1",
+                "-i", str(video),
+                "-t", str(target),
+                "-c:v", self.config.ffmpeg.video_codec,
+                "-c:a", "copy",
+                str(output),
+            ]
+            await self._run_ffmpeg(cmd, f"loop video to {target:.1f}s")
+
     def _build_crossfade_filter(self, clips: List[VideoClip]) -> str:
         """Build an FFmpeg xfade filter chain for concatenating clips with crossfades.
 
-        For N clips, produces N-1 xfade transitions chained together.
-        Each transition uses the configured crossfade duration.
+        Normalizes all input streams to 30fps before applying xfade to avoid
+        timebase mismatches between clips from different sources (e.g. Kling
+        API at 24fps vs Ken Burns fallback at 30fps).
 
-        Example for 3 clips (each 5s, crossfade 0.5s):
-            [0:v][1:v]xfade=transition=fade:duration=0.5:offset=4.5[v01];
-            [v01][2:v]xfade=transition=fade:duration=0.5:offset=9.0[v02]
+        For N clips, produces N normalization filters + N-1 xfade transitions.
 
         Args:
             clips: Ordered list of VideoClip objects.
@@ -260,19 +349,26 @@ class VideoAssembler:
             return ""
 
         crossfade_dur = self.config.ffmpeg.crossfade_duration
-        filters: List[str] = []
+        target_fps = 30
 
-        # Running total of the accumulated output duration (after transitions)
+        # Stage 1: Normalize all inputs to the same fps and pixel format
+        normalize_filters: List[str] = []
+        for i in range(len(clips)):
+            normalize_filters.append(
+                f"[{i}:v]fps={target_fps},format=yuv420p[s{i:02d}]"
+            )
+
+        # Stage 2: Build xfade chain using normalized labels
+        xfade_filters: List[str] = []
         accumulated_dur = clips[0].duration_seconds
 
         for i in range(1, len(clips)):
-            # The input label for the left side of the transition
             if i == 1:
-                left_label = "[0:v]"
+                left_label = "[s00]"
             else:
                 left_label = f"[v{i - 1:02d}]"
 
-            right_label = f"[{i}:v]"
+            right_label = f"[s{i:02d}]"
             out_label = f"[v{i:02d}]"
 
             # Offset is where the crossfade starts (end of accumulated minus crossfade)
@@ -282,13 +378,13 @@ class VideoAssembler:
                 f"{left_label}{right_label}xfade=transition=fade"
                 f":duration={crossfade_dur}:offset={offset}{out_label}"
             )
-            filters.append(transition)
+            xfade_filters.append(transition)
 
             # After this transition, the accumulated duration grows by the new
             # clip's duration minus the crossfade overlap
             accumulated_dur += clips[i].duration_seconds - crossfade_dur
 
-        return ";".join(filters)
+        return ";".join(normalize_filters + xfade_filters)
 
     def _build_audio_mix_filter(
         self,
@@ -326,6 +422,9 @@ class VideoAssembler:
         Produces white text with a dark outline, positioned at the bottom third
         of the screen (Alignment=2), using the configured font size.
 
+        FFmpeg's subtitles filter (libass) requires special characters in file
+        paths to be escaped with backslashes: ``:``, ``\\``, ``'``, ``[``, ``]``.
+
         Args:
             srt_path: Path to the SRT subtitle file.
 
@@ -334,17 +433,20 @@ class VideoAssembler:
         """
         font_size = self.config.ffmpeg.subtitle_font_size
 
-        # Escape single quotes and colons in the path for ffmpeg
-        escaped_path = str(srt_path).replace("\\", "/").replace("'", "\\'")
+        # Escape special characters for FFmpeg's subtitles filter (libass)
+        escaped_path = str(srt_path).replace("\\", "/")
+        for ch in (":", "'", "[", "]"):
+            escaped_path = escaped_path.replace(ch, f"\\{ch}")
 
-        filter_str = (
-            f"subtitles='{escaped_path}'"
-            f":force_style='FontSize={font_size},"
+        style = (
+            f"FontSize={font_size},"
             f"PrimaryColour=&HFFFFFF,"
             f"OutlineColour=&H000000,"
             f"Outline=2,"
-            f"Alignment=2'"
+            f"Alignment=2"
         )
+
+        filter_str = f"subtitles={escaped_path}:force_style='{style}'"
 
         return filter_str
 
