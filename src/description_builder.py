@@ -8,15 +8,15 @@ from src.models import ScriptSegment, VideoScript
 
 logger = logging.getLogger(__name__)
 
-# Channel display names for cross-promotion
-_CHANNEL_NAMES = {
-    "reddit_sleep": "Midnight Redditor",
-    "philosophy_sleep": "Midnight Philosopher",
-    "horror_sleep": "Midnight True Crime",
-    "mythology_sleep": "Midnight Mythologer",
-    "science_sleep": "Midnight Scientist",
-    "historian_sleep": "Midnight Historian",
-    "history_sleep": "History Explained",
+# Channel display names and taglines for cross-promotion
+_CHANNEL_INFO = {
+    "reddit_sleep": ("Midnight Redditor", "Reddit stories read for sleep"),
+    "philosophy_sleep": ("Midnight Philosopher", "Philosophy & big ideas for bedtime"),
+    "horror_sleep": ("Midnight True Crime", "Eerie stories narrated for sleep"),
+    "mythology_sleep": ("Midnight Mythologer", "Ancient myths & legends for sleep"),
+    "science_sleep": ("Midnight Scientist", "Science & nature to drift off to"),
+    "historian_sleep": ("Midnight Historian", "Immersive historical journeys"),
+    "history_sleep": ("History Explained", "Civilizations & history for sleep"),
 }
 
 # Default affiliate links for sleep products
@@ -32,6 +32,7 @@ def build_description(
     script: VideoScript,
     channel: ChannelConfig,
     affiliate_links: Optional[List[tuple]] = None,
+    actual_segment_durations: Optional[List[float]] = None,
 ) -> str:
     """Build a rich YouTube description with chapters, affiliates, and cross-promo.
 
@@ -49,7 +50,7 @@ def build_description(
     sections.append(script.description)
 
     # 2. Chapter timestamps (mid-roll ad markers)
-    chapters = _build_chapter_timestamps(script.script_segments)
+    chapters = _build_chapter_timestamps(script.script_segments, actual_segment_durations)
     if chapters:
         sections.append(chapters)
 
@@ -74,9 +75,13 @@ def build_description(
     return "\n\n".join(sections)
 
 
-def _build_chapter_timestamps(segments: List[ScriptSegment]) -> str:
-    """Compute chapter timestamps from script segment durations.
+def _build_chapter_timestamps(
+    segments: List[ScriptSegment],
+    actual_segment_durations: Optional[List[float]] = None,
+) -> str:
+    """Compute chapter timestamps from segment durations.
 
+    Uses actual audio durations when available, falling back to estimates.
     YouTube requires the first timestamp to be 0:00 and at least 3 chapters
     for the chapter feature to activate.
 
@@ -86,14 +91,22 @@ def _build_chapter_timestamps(segments: List[ScriptSegment]) -> str:
     if len(segments) < 3:
         return ""
 
+    use_actual = (
+        actual_segment_durations
+        and len(actual_segment_durations) == len(segments)
+    )
+
     lines = ["⏱️ Chapters:"]
     cumulative_seconds = 0.0
 
-    for seg in segments:
+    for i, seg in enumerate(segments):
         timestamp = _format_timestamp(cumulative_seconds)
         label = _segment_label(seg)
         lines.append(f"{timestamp} {label}")
-        cumulative_seconds += seg.duration_estimate_seconds
+        if use_actual:
+            cumulative_seconds += actual_segment_durations[i]
+        else:
+            cumulative_seconds += seg.duration_estimate_seconds
 
     return "\n".join(lines)
 
@@ -127,18 +140,24 @@ def _format_timestamp(seconds: float) -> str:
 
 
 def _build_cross_promo(current_channel: str) -> str:
-    """Build cross-channel promotion section, excluding the current channel."""
+    """Build Midnight Universe cross-channel promotion section."""
     other_channels = {
-        name: display
-        for name, display in _CHANNEL_NAMES.items()
+        name: info
+        for name, info in _CHANNEL_INFO.items()
         if name != current_channel
     }
 
     if not other_channels:
         return ""
 
-    lines = ["🌙 More Sleep Stories:"]
-    for name, display in other_channels.items():
-        lines.append(f"▸ @{display.replace(' ', '')}")
+    lines = [
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+        "🌙 Part of the Midnight Universe",
+        "More calming content from our family of channels:",
+    ]
+    for name, (display, tagline) in other_channels.items():
+        handle = display.replace(" ", "")
+        lines.append(f"• @{handle} — {tagline}")
+    lines.append("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 
     return "\n".join(lines)

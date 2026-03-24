@@ -70,6 +70,31 @@ upload_schedule:
         assert channel.niche == "technology explainers"
         assert channel.voice_id == "custom-voice-123"
 
+    def test_channel_with_thumbnail_templates(self, tmp_path):
+        channel_file = tmp_path / "branded_channel.yaml"
+        channel_file.write_text(
+            """
+name: "horror_sleep"
+niche: "horror stories"
+thumbnail_style: "dark navy starfield, ajar door motif"
+thumbnail_templates:
+  - "Template A: centered door"
+  - "Template B: split composition"
+  - "Template C: bird's-eye view"
+  - "Template D: dramatic close-up"
+"""
+        )
+        channel = load_channel_config(channel_file)
+        assert len(channel.thumbnail_templates) == 4
+        assert channel.thumbnail_templates[0] == "Template A: centered door"
+        assert "horror" in channel.niche
+
+    def test_channel_without_templates_defaults_empty(self, tmp_path):
+        channel_file = tmp_path / "minimal.yaml"
+        channel_file.write_text('name: "minimal_channel"\n')
+        channel = load_channel_config(channel_file)
+        assert channel.thumbnail_templates == []
+
     def test_missing_channel_file_raises(self):
         with pytest.raises(FileNotFoundError):
             load_channel_config(Path("/nonexistent/channel.yaml"))

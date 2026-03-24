@@ -48,6 +48,7 @@ class AudioAssets(BaseModel):
     sfx_paths: List[Path]
     subtitle_path: Path
     total_duration_seconds: float
+    segment_durations: List[float] = []
 
 
 class VideoClip(BaseModel):
@@ -104,6 +105,20 @@ class PipelineState(BaseModel):
     thumbnails: List[ThumbnailVariant] = []
     upload_result: Optional[UploadResult] = None
     total_cost_usd: float = 0.0
+
+
+class RedditStory(BaseModel):
+    """A sourced Reddit post for narration."""
+
+    subreddit: str
+    post_id: str
+    title: str
+    author: str
+    selftext: str
+    score: int
+    url: str
+    created_utc: float
+    word_count: int
 
 
 class CostEntry(BaseModel):

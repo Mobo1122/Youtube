@@ -320,7 +320,10 @@ class TestProduceOrchestration:
         mock_narration.assert_called_once()
         mock_music.assert_called_once()
         mock_sfx.assert_called_once()
-        mock_probe.assert_called_once_with(dirs["audio"] / "narration.mp3")
+        # Called once for total narration + once per segment for chapter durations
+        assert mock_probe.call_count == 4  # 1 total + 3 segments
+        mock_probe.assert_any_call(dirs["audio"] / "narration.mp3")
+        assert result.segment_durations == [19.0, 19.0, 19.0]
 
 
 # ---------------------------------------------------------------------------

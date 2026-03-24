@@ -136,7 +136,7 @@ class TestGenerateClipReturnsVideoClip:
         call_args = mock_fal.run_async.call_args
         assert call_args[0][0] == base_config.fal.image_model
         arguments = call_args[1]["arguments"]
-        assert arguments["prompt"] == segment.visual_description
+        assert segment.visual_description in arguments["prompt"]
         assert arguments["image_size"] == "landscape_16_9"
         assert arguments["num_images"] == 1
         assert arguments["output_format"] == "jpeg"
@@ -599,3 +599,81 @@ class TestKenBurnsEffectVariety:
         assert short["name"] == long["name"]
         # The zoom expression for the long clip should contain a smaller rate
         assert short["z"] != long["z"]
+
+
+# ---------------------------------------------------------------------------
+# Test: Brand style prefix on scene image prompts
+# ---------------------------------------------------------------------------
+
+class TestBrandStylePrefix:
+    """Verify scene image prompts include the Midnight Universe brand prefix."""
+
+    async def test_prompt_includes_brand_prefix(self, base_config, tmp_path):
+        gen = VideoGenerator(base_config)
+        script = _make_script()
+        dirs = _make_dirs(tmp_path)
+        segment = script.script_segments[0]
+
+        with patch(
+            "src.video_generator.fal_client"
+        ) as mock_fal, patch.object(
+            gen, "_download_file", new_callable=AsyncMock
+        ) as mock_download, patch.object(
+            gen, "_animate_image", new_callable=AsyncMock
+        ), patch.object(
+            gen, "_probe_duration", new_callable=AsyncMock, return_value=5.0
+        ):
+            mock_fal.run_async = AsyncMock(
+                return_value={"images": [{"url": "https://fal.ai/fake/image.jpeg"}]}
+            )
+            mock_download.side_effect = lambda url, dest: dest.write_bytes(
+                b"\xff\xd8\xff" + b"\x00" * 50
+            )
+
+            clip_path = dirs["video_clips"] / f"clip_{segment.segment_index:03d}.mp4"
+            clip_path.write_bytes(b"\x00" * 100)
+
+            await gen._generate_clip(segment, dirs)
+
+        call_args = mock_fal.run_async.call_args
+        prompt = call_args[1]["arguments"]["prompt"]
+
+        # Brand prefix elements
+        assert "Dark navy blue background" in prompt
+        assert "muted vintage color palette" in prompt
+        assert "calm premium aesthetic" in prompt
+
+        # Original description still present after prefix
+        assert segment.visual_description in prompt
+
+    async def test_brand_prefix_comes_before_description(self, base_config, tmp_path):
+        gen = VideoGenerator(base_config)
+        script = _make_script()
+        dirs = _make_dirs(tmp_path)
+        segment = script.script_segments[0]
+
+        with patch(
+            "src.video_generator.fal_client"
+        ) as mock_fal, patch.object(
+            gen, "_download_file", new_callable=AsyncMock
+        ) as mock_download, patch.object(
+            gen, "_animate_image", new_callable=AsyncMock
+        ), patch.object(
+            gen, "_probe_duration", new_callable=AsyncMock, return_value=5.0
+        ):
+            mock_fal.run_async = AsyncMock(
+                return_value={"images": [{"url": "https://fal.ai/fake/image.jpeg"}]}
+            )
+            mock_download.side_effect = lambda url, dest: dest.write_bytes(
+                b"\xff\xd8\xff" + b"\x00" * 50
+            )
+
+            clip_path = dirs["video_clips"] / f"clip_{segment.segment_index:03d}.mp4"
+            clip_path.write_bytes(b"\x00" * 100)
+
+            await gen._generate_clip(segment, dirs)
+
+        prompt = mock_fal.run_async.call_args[1]["arguments"]["prompt"]
+        brand_pos = prompt.index("Dark navy blue")
+        desc_pos = prompt.index(segment.visual_description)
+        assert brand_pos < desc_pos

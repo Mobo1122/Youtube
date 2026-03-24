@@ -55,6 +55,16 @@ class AudioProducer:
 
         total_duration = await self._probe_audio_duration(narration_path)
 
+        # Probe actual duration of each narration segment for accurate chapters
+        segment_durations = []
+        for seg_path in narration_segments:
+            dur = await self._probe_audio_duration(seg_path)
+            segment_durations.append(dur)
+        logger.info(
+            "Actual segment durations: total=%.1fs across %d segments",
+            sum(segment_durations), len(segment_durations),
+        )
+
         return AudioAssets(
             narration_path=narration_path,
             narration_segment_paths=narration_segments,
@@ -62,6 +72,7 @@ class AudioProducer:
             sfx_paths=sfx_paths,
             subtitle_path=subtitle_path,
             total_duration_seconds=total_duration,
+            segment_durations=segment_durations,
         )
 
     async def _produce_narration(

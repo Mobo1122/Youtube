@@ -68,6 +68,8 @@ class ChannelConfig(BaseModel):
     sfx_enabled: bool = True
     shorts_enabled: bool = True
     youtube_channel_id: Optional[str] = None
+    thumbnail_templates: List[str] = []
+    reddit_sourcing: Optional[dict] = None
 
 
 class PipelineConfig(BaseModel):

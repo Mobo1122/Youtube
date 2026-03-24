@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -8,7 +9,12 @@ from PIL import Image
 
 from src.config import ChannelConfig, PipelineConfig
 from src.models import ThumbnailVariant, VideoScript
-from src.thumbnail_generator import ThumbnailGenerator
+from src.thumbnail_generator import (
+    ThumbnailGenerator,
+    _load_template_index,
+    _save_template_index,
+    _DEFAULT_TEMPLATES,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -35,14 +41,19 @@ def _make_script() -> VideoScript:
     )
 
 
-def _make_channel() -> ChannelConfig:
-    """Build a channel config with a thumbnail style."""
+def _make_channel(
+    name: str = "test_channel",
+    templates: list | None = None,
+    style: str = "bold, high-contrast, tech-themed with neon accents",
+) -> ChannelConfig:
+    """Build a channel config with optional thumbnail templates."""
     return ChannelConfig(
-        name="test_channel",
+        name=name,
         niche="technology explainers",
         target_audience="tech enthusiasts 18-35",
         tone="informative",
-        thumbnail_style="bold, high-contrast, tech-themed with neon accents",
+        thumbnail_style=style,
+        thumbnail_templates=templates or [],
     )
 
 
@@ -68,62 +79,203 @@ def _create_test_image_bytes(width: int = 1792, height: int = 1024) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# Test: _build_thumbnail_prompt includes concept, style, and title text
+# Test: _build_thumbnail_prompt includes concept, style, title, and template
 # ---------------------------------------------------------------------------
 
 class TestBuildThumbnailPrompt:
-    """Verify prompt includes concept text, channel style, and title text."""
+    """Verify prompt includes concept, channel style, title text, and composition template."""
 
     def test_prompt_includes_concept(self, base_config):
         gen = ThumbnailGenerator(base_config)
         concept = "Glowing CPU chip with visible cache layers"
         style = "bold, high-contrast, tech-themed"
+        template = "Centered subject with gold border"
 
-        prompt = gen._build_thumbnail_prompt(concept, style, "Secret Inside", variant_index=0)
+        prompt = gen._build_thumbnail_prompt(concept, style, "Secret Inside", template)
 
         assert "Glowing CPU chip" in prompt
         assert "cache layers" in prompt
 
     def test_prompt_includes_style(self, base_config):
         gen = ThumbnailGenerator(base_config)
-        concept = "A robot exploring space"
-        style = "cinematic, dramatic lighting"
+        template = "Split composition"
 
-        prompt = gen._build_thumbnail_prompt(concept, style, "Robot Space", variant_index=0)
+        prompt = gen._build_thumbnail_prompt(
+            "A robot exploring space", "cinematic, dramatic lighting",
+            "Robot Space", template,
+        )
 
         assert "cinematic" in prompt
         assert "dramatic lighting" in prompt
 
-    def test_prompt_includes_title_text(self, base_config):
+    def test_prompt_includes_title_text_uppercased(self, base_config):
         gen = ThumbnailGenerator(base_config)
-        concept = "A futuristic cityscape"
-        style = "neon colors"
+        template = "Centered subject"
 
-        prompt = gen._build_thumbnail_prompt(concept, style, "Future City", variant_index=0)
+        prompt = gen._build_thumbnail_prompt(
+            "A futuristic cityscape", "neon colors", "Future City", template,
+        )
 
         assert "FUTURE CITY" in prompt
 
-    def test_prompt_varies_by_variant_index(self, base_config):
+    def test_prompt_includes_composition_template(self, base_config):
         gen = ThumbnailGenerator(base_config)
-        concept = "A futuristic cityscape"
-        style = "neon colors"
+        template = "Bird's-eye atmospheric scene, subject small in vast navy landscape"
 
-        prompt_0 = gen._build_thumbnail_prompt(concept, style, "Future City", variant_index=0)
-        prompt_1 = gen._build_thumbnail_prompt(concept, style, "Future City", variant_index=1)
+        prompt = gen._build_thumbnail_prompt(
+            "Ancient ruins", "dark navy", "Lost City", template,
+        )
 
-        # Both should include concept and style
-        assert "futuristic cityscape" in prompt_0
-        assert "futuristic cityscape" in prompt_1
-        # But they should differ (different angle/variant instruction)
-        assert prompt_0 != prompt_1
+        assert "Bird's-eye atmospheric scene" in prompt
+        assert "Composition:" in prompt
 
     def test_prompt_is_nonempty_string(self, base_config):
         gen = ThumbnailGenerator(base_config)
 
-        prompt = gen._build_thumbnail_prompt("any concept", "any style", "Any Text", 0)
+        prompt = gen._build_thumbnail_prompt("any concept", "any style", "Any Text", "any template")
 
         assert isinstance(prompt, str)
-        assert len(prompt) > 20  # should be a meaningful prompt
+        assert len(prompt) > 20
+
+
+# ---------------------------------------------------------------------------
+# Test: Template rotation (index load/save)
+# ---------------------------------------------------------------------------
+
+class TestTemplateRotation:
+    """Verify the template index persists and rotates correctly."""
+
+    def test_load_returns_0_when_no_file(self, tmp_path):
+        idx = _load_template_index(tmp_path, "test_channel")
+        assert idx == 0
+
+    def test_save_and_load_roundtrip(self, tmp_path):
+        _save_template_index(tmp_path, "test_channel", 2)
+        idx = _load_template_index(tmp_path, "test_channel")
+        assert idx == 2
+
+    def test_increments_correctly(self, tmp_path):
+        for expected in range(5):
+            idx = _load_template_index(tmp_path, "test_channel")
+            assert idx == expected
+            _save_template_index(tmp_path, "test_channel", idx + 1)
+
+    def test_stores_in_channel_subdirectory(self, tmp_path):
+        _save_template_index(tmp_path, "horror_sleep", 3)
+        path = tmp_path / "horror_sleep" / "_last_template_idx.json"
+        assert path.exists()
+        assert json.loads(path.read_text()) == 3
+
+    def test_different_channels_independent(self, tmp_path):
+        _save_template_index(tmp_path, "horror_sleep", 5)
+        _save_template_index(tmp_path, "science_sleep", 2)
+        assert _load_template_index(tmp_path, "horror_sleep") == 5
+        assert _load_template_index(tmp_path, "science_sleep") == 2
+
+    def test_load_handles_corrupt_json(self, tmp_path):
+        path = tmp_path / "broken_channel" / "_last_template_idx.json"
+        path.parent.mkdir(parents=True)
+        path.write_text("not valid json {{{")
+        assert _load_template_index(tmp_path, "broken_channel") == 0
+
+    def test_wraps_around_modulo(self, tmp_path):
+        """Template selection wraps via modulo — index can exceed template count."""
+        _save_template_index(tmp_path, "test_channel", 7)
+        idx = _load_template_index(tmp_path, "test_channel")
+        templates = ["A", "B", "C", "D"]
+        selected = templates[idx % len(templates)]
+        assert selected == "D"  # 7 % 4 = 3 → templates[3]
+
+
+# ---------------------------------------------------------------------------
+# Test: generate() uses channel templates and rotates
+# ---------------------------------------------------------------------------
+
+class TestGenerateUsesTemplates:
+    """Verify generate() picks the right template and advances the index."""
+
+    async def test_uses_channel_templates_not_defaults(self, base_config, tmp_path):
+        base_config.output_dir = tmp_path / "output"
+        gen = ThumbnailGenerator(base_config)
+        script = _make_script()
+        channel = _make_channel(templates=[
+            "Template Alpha",
+            "Template Beta",
+            "Template Gamma",
+            "Template Delta",
+        ])
+        dirs = _make_dirs(tmp_path)
+        fake_image_bytes = _create_test_image_bytes()
+
+        with patch.object(
+            gen, "_generate_base_image",
+            new_callable=AsyncMock, return_value=fake_image_bytes,
+        ) as mock_gen:
+            await gen.generate(script, dirs, channel)
+
+        # All 3 calls should use "Template Alpha" (index starts at 0)
+        for call in mock_gen.call_args_list:
+            assert call[0][3] == "Template Alpha"  # 4th positional arg is template
+
+    async def test_falls_back_to_default_templates(self, base_config, tmp_path):
+        base_config.output_dir = tmp_path / "output"
+        gen = ThumbnailGenerator(base_config)
+        script = _make_script()
+        channel = _make_channel(templates=[])  # No channel templates
+        dirs = _make_dirs(tmp_path)
+        fake_image_bytes = _create_test_image_bytes()
+
+        with patch.object(
+            gen, "_generate_base_image",
+            new_callable=AsyncMock, return_value=fake_image_bytes,
+        ) as mock_gen:
+            await gen.generate(script, dirs, channel)
+
+        # Should use default template at index 0
+        for call in mock_gen.call_args_list:
+            assert call[0][3] == _DEFAULT_TEMPLATES[0]
+
+    async def test_advances_template_index_after_generate(self, base_config, tmp_path):
+        base_config.output_dir = tmp_path / "output"
+        gen = ThumbnailGenerator(base_config)
+        script = _make_script()
+        channel = _make_channel(templates=[
+            "Template A", "Template B", "Template C", "Template D",
+        ])
+        dirs = _make_dirs(tmp_path)
+        fake_image_bytes = _create_test_image_bytes()
+
+        # Run generate twice
+        for expected_template in ["Template A", "Template B"]:
+            with patch.object(
+                gen, "_generate_base_image",
+                new_callable=AsyncMock, return_value=fake_image_bytes,
+            ) as mock_gen:
+                await gen.generate(script, dirs, channel)
+
+            # Verify the expected template was used
+            for call in mock_gen.call_args_list:
+                assert call[0][3] == expected_template
+
+    async def test_all_variants_use_same_template(self, base_config, tmp_path):
+        """All 3 variants in one video should use the same composition template."""
+        base_config.output_dir = tmp_path / "output"
+        gen = ThumbnailGenerator(base_config)
+        script = _make_script()
+        channel = _make_channel(templates=[
+            "Template A", "Template B", "Template C", "Template D",
+        ])
+        dirs = _make_dirs(tmp_path)
+        fake_image_bytes = _create_test_image_bytes()
+
+        with patch.object(
+            gen, "_generate_base_image",
+            new_callable=AsyncMock, return_value=fake_image_bytes,
+        ) as mock_gen:
+            await gen.generate(script, dirs, channel)
+
+        templates_used = [call[0][3] for call in mock_gen.call_args_list]
+        assert len(set(templates_used)) == 1  # All same template
 
 
 # ---------------------------------------------------------------------------
@@ -196,65 +348,10 @@ class TestExtractShortTitle:
 # ---------------------------------------------------------------------------
 
 class TestGeneratesMultipleVariants:
-    """Verify 2-3 thumbnails are produced by generate()."""
+    """Verify 3 thumbnails are produced by generate()."""
 
-    async def test_generates_multiple_variants(self, base_config, tmp_path):
-        gen = ThumbnailGenerator(base_config)
-        script = _make_script()
-        channel = _make_channel()
-        dirs = _make_dirs(tmp_path)
-
-        fake_image_bytes = _create_test_image_bytes()
-
-        with patch.object(
-            gen,
-            "_generate_base_image",
-            new_callable=AsyncMock,
-            return_value=fake_image_bytes,
-        ) as mock_gen_image:
-            result = await gen.generate(script, dirs, channel)
-
-        # Should produce 2-3 variants
-        assert len(result) >= 2
-        assert len(result) <= 3
-        assert all(isinstance(v, ThumbnailVariant) for v in result)
-
-        # Each variant should have a valid path that exists
-        for variant in result:
-            assert variant.path.exists()
-            # Verify it's a valid JPEG
-            img = Image.open(variant.path)
-            assert img.format == "JPEG"
-            assert img.size == (1280, 720)
-
-        # variant_index should be sequential starting from 0
-        indices = [v.variant_index for v in result]
-        assert indices == list(range(len(result)))
-
-    async def test_generate_calls_base_image_per_variant(
-        self, base_config, tmp_path
-    ):
-        gen = ThumbnailGenerator(base_config)
-        script = _make_script()
-        channel = _make_channel()
-        dirs = _make_dirs(tmp_path)
-
-        fake_image_bytes = _create_test_image_bytes()
-
-        with patch.object(
-            gen,
-            "_generate_base_image",
-            new_callable=AsyncMock,
-            return_value=fake_image_bytes,
-        ) as mock_gen_image:
-            result = await gen.generate(script, dirs, channel)
-
-        # _generate_base_image should be called once per variant
-        assert mock_gen_image.call_count == len(result)
-
-    async def test_generate_thumbnails_saved_in_dirs(
-        self, base_config, tmp_path
-    ):
+    async def test_generates_3_variants(self, base_config, tmp_path):
+        base_config.output_dir = tmp_path / "output"
         gen = ThumbnailGenerator(base_config)
         script = _make_script()
         channel = _make_channel()
@@ -270,6 +367,71 @@ class TestGeneratesMultipleVariants:
         ):
             result = await gen.generate(script, dirs, channel)
 
-        # All thumbnails should be under the thumbnails directory
+        assert len(result) == 3
+        assert all(isinstance(v, ThumbnailVariant) for v in result)
+
+        for variant in result:
+            assert variant.path.exists()
+            img = Image.open(variant.path)
+            assert img.format == "JPEG"
+            assert img.size == (1280, 720)
+
+        indices = [v.variant_index for v in result]
+        assert indices == [0, 1, 2]
+
+    async def test_generate_calls_base_image_3_times(self, base_config, tmp_path):
+        base_config.output_dir = tmp_path / "output"
+        gen = ThumbnailGenerator(base_config)
+        script = _make_script()
+        channel = _make_channel()
+        dirs = _make_dirs(tmp_path)
+
+        fake_image_bytes = _create_test_image_bytes()
+
+        with patch.object(
+            gen,
+            "_generate_base_image",
+            new_callable=AsyncMock,
+            return_value=fake_image_bytes,
+        ) as mock_gen_image:
+            await gen.generate(script, dirs, channel)
+
+        assert mock_gen_image.call_count == 3
+
+    async def test_thumbnails_saved_in_thumbnails_dir(self, base_config, tmp_path):
+        base_config.output_dir = tmp_path / "output"
+        gen = ThumbnailGenerator(base_config)
+        script = _make_script()
+        channel = _make_channel()
+        dirs = _make_dirs(tmp_path)
+
+        fake_image_bytes = _create_test_image_bytes()
+
+        with patch.object(
+            gen,
+            "_generate_base_image",
+            new_callable=AsyncMock,
+            return_value=fake_image_bytes,
+        ):
+            result = await gen.generate(script, dirs, channel)
+
         for variant in result:
             assert str(variant.path).startswith(str(dirs["thumbnails"]))
+
+
+# ---------------------------------------------------------------------------
+# Test: Default templates are brand-consistent
+# ---------------------------------------------------------------------------
+
+class TestDefaultTemplates:
+    """Verify fallback templates match the Midnight Universe brand."""
+
+    def test_default_templates_exist(self):
+        assert len(_DEFAULT_TEMPLATES) == 4
+
+    def test_default_templates_mention_brand_elements(self):
+        all_text = " ".join(_DEFAULT_TEMPLATES).lower()
+        assert "navy" in all_text
+        assert "gold" in all_text
+        assert "cream" in all_text
+        assert "crescent moon" in all_text or "stars" in all_text

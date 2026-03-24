@@ -100,9 +100,40 @@ async def _run_pipeline(
         _mark_stage(state, "script_generation", StageStatus.RUNNING)
         save_pipeline_state(state, root_dir)
 
-        script_gen = ScriptGenerator(config)
-        script = await script_gen.generate_script(topic, channel)
-        script_gen.save_script(script, root_dir / "script.json")
+        if getattr(channel, "reddit_sourcing", None):
+            # Reddit-sourced script generation
+            from src.reddit_sourcer import RedditSourcer
+            from src.reddit_script_generator import RedditScriptGenerator
+
+            click.echo("  Sourcing real Reddit stories...")
+            sourcer = RedditSourcer(
+                min_words=channel.reddit_sourcing.get("min_story_words", 200),
+                min_score=channel.reddit_sourcing.get("min_score", 50),
+            )
+            exclude_ids = RedditSourcer.load_used_post_ids(
+                config.output_dir, channel_name,
+            )
+            stories = await sourcer.fetch_stories(
+                theme=topic,
+                target_word_count=int(channel.video_length_minutes * 130),
+                exclude_ids=exclude_ids,
+                channel_config_subs=channel.reddit_sourcing,
+            )
+            sourcer.save_stories(stories, root_dir / "reddit_stories.json")
+            click.echo(f"  Sourced {len(stories)} Reddit stories.")
+
+            reddit_gen = RedditScriptGenerator(config)
+            script = await reddit_gen.generate_reddit_script(stories, channel)
+
+            # Save used post IDs for deduplication
+            new_ids = [s.post_id for s in stories]
+            RedditSourcer.save_used_post_ids(config.output_dir, channel_name, new_ids)
+        else:
+            # Standard script generation (all other channels)
+            script_gen = ScriptGenerator(config)
+            script = await script_gen.generate_script(topic, channel)
+
+        ScriptGenerator(config).save_script(script, root_dir / "script.json")
         state.script = script
 
         _mark_stage(state, "script_generation", StageStatus.COMPLETED)
@@ -195,7 +226,10 @@ async def _run_pipeline(
             raise click.ClickException("No video assets available for upload.")
 
         # Build rich description with chapters, affiliates, and cross-promo
-        description = build_description(script, channel)
+        description = build_description(
+            script, channel,
+            actual_segment_durations=audio.segment_durations if audio.segment_durations else None,
+        )
 
         uploader = YouTubeUploader(config, channel=channel)
         upload_result = uploader.upload(

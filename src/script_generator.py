@@ -148,8 +148,8 @@ Write in a style that gradually becomes more soothing and repetitive as the stor
 
 Respond with ONLY valid JSON (no markdown fences):
 {{
-  "title": "Compelling YouTube title for a sleep story",
-  "description": "YouTube description with sleep/relaxation keywords",
+  "title": "Compelling YouTube title for a sleep story — do NOT include a specific duration or runtime",
+  "description": "YouTube description with sleep/relaxation keywords — do NOT mention a specific duration or runtime",
   "tags": ["sleep story", "bedtime", "relaxation", ...],
   "thumbnail_concept": "Calming thumbnail description",
   "thumbnail_text": "2-5 bold words for the thumbnail overlay (must form a meaningful phrase)",
@@ -209,6 +209,7 @@ STYLE GUIDELINES:
 - Include vivid but soothing sensory descriptions
 - Gradually slow the pace as the act progresses
 - Each visual_description should describe a calming scene suitable for a still image with slow Ken Burns animation
+- IMPORTANT: Every visual_description must specify a dark navy/midnight blue background with subtle starfield, muted vintage tones (gold, cream, dusty blue, amber), and a calm premium aesthetic — this is the brand style
 
 Respond with ONLY valid JSON array (no markdown fences):
 [

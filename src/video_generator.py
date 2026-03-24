@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 from typing import Dict, List
 
@@ -72,6 +73,8 @@ class VideoGenerator:
 
     def __init__(self, config: PipelineConfig) -> None:
         self.config = config
+        if config.fal.api_key and not os.environ.get("FAL_KEY"):
+            os.environ["FAL_KEY"] = config.fal.api_key
 
     async def generate_all_clips(
         self, script: VideoScript, dirs: Dict[str, Path]
@@ -213,7 +216,12 @@ class VideoGenerator:
         result = await fal_client.run_async(
             self.config.fal.image_model,
             arguments={
-                "prompt": segment.visual_description,
+                "prompt": (
+                    "Dark navy blue background with subtle star particles, "
+                    "muted vintage color palette (gold, cream, dusty blue, amber), "
+                    "calm premium aesthetic. "
+                    + segment.visual_description
+                ),
                 "image_size": "landscape_16_9",
                 "num_images": 1,
                 "output_format": "jpeg",

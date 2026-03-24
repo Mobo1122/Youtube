@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
+import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -13,17 +15,18 @@ from src.models import ThumbnailVariant, VideoScript
 
 logger = logging.getLogger(__name__)
 
-# Number of thumbnail variants to generate
+# Number of thumbnail variants to generate per video
 NUM_VARIANTS = 3
 
 # Cost per Nano Banana Pro image at 1K resolution
 COST_PER_IMAGE_USD = 0.080
 
-# Variant angle descriptions to make each thumbnail distinct
-_VARIANT_ANGLES = [
-    "Use a close-up, dramatic perspective with intense lighting.",
-    "Use a wide-angle cinematic composition with vibrant colors.",
-    "Use a bold, graphic-design style with abstract shapes and strong contrast.",
+# Fallback composition templates if channel has none configured
+_DEFAULT_TEMPLATES = [
+    "Centered subject framed by thin circular gold border, dark navy background with scattered stars, text at bottom in cream serif font",
+    "Split composition with subject on left, dark starfield right with text, warm amber glow, muted vintage palette",
+    "Bird's-eye atmospheric scene, subject small in vast navy landscape, text large and centered, gold accent lighting",
+    "Dramatic close-up with subject emerging from shadows, crescent moon above, text overlaid in bold cream, dark navy surround",
 ]
 
 try:
@@ -37,11 +40,14 @@ class ThumbnailGenerator:
 
     Each call to generate() produces 2-3 thumbnail variants with:
     - AI-generated images with text baked into the scene
+    - Rotating composition templates across videos to avoid thumbnail spam
     - Final output as 1280x720 JPEG at quality=95
     """
 
     def __init__(self, config: PipelineConfig) -> None:
         self.config = config
+        if config.fal.api_key and not os.environ.get("FAL_KEY"):
+            os.environ["FAL_KEY"] = config.fal.api_key
 
     async def generate(
         self,
@@ -49,11 +55,23 @@ class ThumbnailGenerator:
         dirs: Dict[str, Path],
         channel: ChannelConfig,
     ) -> List[ThumbnailVariant]:
-        """Generate 2-3 thumbnail variants for the video."""
+        """Generate thumbnail variants for the video using rotating templates."""
         concept = script.thumbnail_concept
         style = channel.thumbnail_style or ""
         thumbnails_dir = dirs["thumbnails"]
         short_title = script.thumbnail_text or self._extract_short_title(script.title)
+
+        # Pick the composition template for this video (rotates across videos)
+        templates = channel.thumbnail_templates or _DEFAULT_TEMPLATES
+        template_idx = _load_template_index(self.config.output_dir, channel.name)
+        template = templates[template_idx % len(templates)]
+
+        logger.info(
+            "Using thumbnail template %d/%d for '%s'",
+            template_idx % len(templates) + 1,
+            len(templates),
+            channel.name,
+        )
 
         variants: List[ThumbnailVariant] = []
 
@@ -67,7 +85,7 @@ class ThumbnailGenerator:
 
             try:
                 base_image_bytes = await self._generate_base_image(
-                    concept, style, short_title, i
+                    concept, style, short_title, template
                 )
             except Exception as exc:
                 logger.error(
@@ -85,17 +103,19 @@ class ThumbnailGenerator:
                 "Thumbnail variant %d saved to %s", i, output_path
             )
 
+        # Advance the template index for next video
+        _save_template_index(self.config.output_dir, channel.name, template_idx + 1)
+
         return variants
 
     async def _generate_base_image(
-        self, concept: str, style: str, title_text: str, variant_index: int
+        self, concept: str, style: str, title_text: str, template: str
     ) -> bytes:
         """Generate a thumbnail image with text baked in using Nano Banana Pro via FAL."""
-        prompt = self._build_thumbnail_prompt(concept, style, title_text, variant_index)
+        prompt = self._build_thumbnail_prompt(concept, style, title_text, template)
 
         logger.info(
-            "Calling Nano Banana Pro for variant %d (prompt: %.100s...)",
-            variant_index,
+            "Calling Nano Banana Pro (prompt: %.100s...)",
             prompt,
         )
 
@@ -111,32 +131,26 @@ class ThumbnailGenerator:
         )
 
         image_url = result["images"][0]["url"]
-        logger.info(
-            "Nano Banana returned URL for variant %d: %s",
-            variant_index,
-            image_url,
-        )
+        logger.info("Nano Banana returned URL: %s", image_url)
 
         image_bytes = await self._download_image(image_url)
         return image_bytes
 
     def _build_thumbnail_prompt(
-        self, concept: str, style: str, title_text: str, variant_index: int
+        self, concept: str, style: str, title_text: str, template: str
     ) -> str:
-        """Build the image generation prompt for a thumbnail variant.
+        """Build the image generation prompt for a thumbnail.
 
-        The prompt instructs the AI to render the title text as part of the image
-        so it looks naturally integrated rather than overlaid.
+        Uses the channel's rotating composition template for layout direction
+        and the brand style for visual consistency.
         """
-        angle = _VARIANT_ANGLES[variant_index % len(_VARIANT_ANGLES)]
-
         prompt = (
             f"YouTube thumbnail image with bold, stylized text \"{title_text.upper()}\" "
             f"rendered as part of the design — the text should look integrated into "
             f"the scene, not pasted on. "
             f"Concept: {concept}. "
             f"Style: {style}. "
-            f"{angle} "
+            f"Composition: {template}. "
             f"The image should be eye-catching, high resolution, "
             f"and suitable for a YouTube thumbnail."
         )
@@ -165,19 +179,13 @@ class ThumbnailGenerator:
 
     @staticmethod
     def _extract_short_title(title: str) -> str:
-        """Extract 2-5 compelling words from a video title.
-
-        Used as fallback when thumbnail_text is not set on the script.
-        """
-        # Remove common suffixes like "| 150 Min Sleep Story..."
+        """Extract 2-5 compelling words from a video title."""
         core = title.split("|")[0].split("—")[0].strip()
-        # Remove filler words and keep impactful ones
         filler = {
             "the", "a", "an", "of", "for", "and", "in", "to", "is",
             "how", "why", "what", "with", "your", "that", "this",
         }
         words = [w for w in core.split() if w.lower() not in filler]
-        # Take up to 4 words
         return " ".join(words[:4]) if words else core
 
     async def _download_image(self, url: str) -> bytes:
@@ -190,3 +198,21 @@ class ThumbnailGenerator:
 
         logger.info("Downloaded %d bytes", len(response.content))
         return response.content
+
+
+def _load_template_index(output_dir: Path, channel_name: str) -> int:
+    """Load the last-used thumbnail template index for rotation."""
+    path = output_dir / channel_name / "_last_template_idx.json"
+    if path.exists():
+        try:
+            return json.loads(path.read_text())
+        except (json.JSONDecodeError, TypeError):
+            return 0
+    return 0
+
+
+def _save_template_index(output_dir: Path, channel_name: str, idx: int) -> None:
+    """Save the next thumbnail template index for rotation."""
+    path = output_dir / channel_name / "_last_template_idx.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(idx))
