@@ -1,0 +1,41 @@
+"""Response schemas for UI API. Pydantic v2 BaseModels."""
+from __future__ import annotations
+
+from typing import Optional
+
+from pydantic import BaseModel
+
+
+class RunSummary(BaseModel):
+    video_id: str
+    channel: str
+    topic: str
+    status: str
+    created_at: int
+    finished_at: Optional[int] = None
+    failed_stage: Optional[str] = None
+    gate_blocked_on: Optional[str] = None
+    total_cost_usd: float
+    youtube_video_id: Optional[str] = None
+
+
+class StageInfo(BaseModel):
+    name: str
+    status: str
+    started_at: Optional[int] = None
+    finished_at: Optional[int] = None
+    progress: float
+    message: Optional[str] = None
+
+
+class CostLine(BaseModel):
+    provider: str
+    stage: str
+    cost_usd: float
+    occurred_at: int
+
+
+class RunDetail(RunSummary):
+    stages: list[StageInfo]
+    costs: list[CostLine]
+    artifacts: list[str]
