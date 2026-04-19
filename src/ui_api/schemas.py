@@ -39,3 +39,22 @@ class RunDetail(RunSummary):
     stages: list[StageInfo]
     costs: list[CostLine]
     artifacts: list[str]
+
+
+class MonthRollup(BaseModel):
+    month: str
+    runs_completed: int
+    total_cost_usd: float
+    videos_published: int
+
+
+class ChannelCard(BaseModel):
+    name: str
+    display_name: str
+    current_run: Optional[RunSummary] = None
+    awaiting_gate: Optional[dict] = None  # {video_id, gate, topic}
+
+
+class Dashboard(BaseModel):
+    month_rollup: MonthRollup
+    channels: list[ChannelCard]

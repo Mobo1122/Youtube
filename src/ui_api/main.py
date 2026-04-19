@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio as _asyncio
 import sqlite3
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from pathlib import Path as _P
 
@@ -17,7 +18,15 @@ from src.studio import db
 from src.studio._paths import DB_PATH, LOGS_DIR as _LOGS_DIR, PROJECT_ROOT, ensure_studio_dirs
 from src.studio.repos import RunRepo, StageRepo
 from src.ui_api.deps import get_conn
-from src.ui_api.schemas import CostLine, RunDetail, RunSummary, StageInfo
+from src.ui_api.schemas import (
+    ChannelCard,
+    CostLine,
+    Dashboard,
+    MonthRollup,
+    RunDetail,
+    RunSummary,
+    StageInfo,
+)
 
 CHANNELS_DIR: Path = PROJECT_ROOT / "channels"
 
@@ -205,3 +214,58 @@ def get_artifact(
     if not target.is_file():
         raise HTTPException(404, "artifact not found")
     return FileResponse(target)
+
+
+@app.get("/api/dashboard", response_model=Dashboard)
+def dashboard(conn: sqlite3.Connection = Depends(get_conn)) -> Dashboard:
+    # Month rollup
+    now = datetime.now(timezone.utc)
+    month = now.strftime("%Y-%m")
+    m_row = conn.execute(
+        """
+        SELECT
+            COUNT(*) FILTER (WHERE status = 'completed') AS runs_completed,
+            COUNT(*) FILTER (WHERE youtube_video_id IS NOT NULL) AS videos_published,
+            COALESCE(SUM(total_cost_usd), 0.0) AS total_cost_usd
+        FROM runs
+        WHERE strftime('%Y-%m', created_at, 'unixepoch') = ?
+        """,
+        (month,),
+    ).fetchone()
+    rollup = MonthRollup(
+        month=month,
+        runs_completed=m_row["runs_completed"],
+        total_cost_usd=float(m_row["total_cost_usd"]),
+        videos_published=m_row["videos_published"],
+    )
+
+    # Per-channel cards
+    cards: list[ChannelCard] = []
+    for ch in list_channels():
+        # Current run = most-recent non-terminal run on this channel
+        current_row = conn.execute(
+            """
+            SELECT * FROM runs
+            WHERE channel = ? AND status IN ('running', 'paused', 'queued')
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (ch["name"],),
+        ).fetchone()
+        current = _run_to_summary(RunRepo(conn).get(current_row["video_id"])) if current_row else None
+
+        awaiting = None
+        if current_row and current_row["gate_blocked_on"]:
+            awaiting = {
+                "video_id": current_row["video_id"],
+                "gate": current_row["gate_blocked_on"],
+                "topic": current_row["topic"],
+            }
+
+        cards.append(ChannelCard(
+            name=ch["name"],
+            display_name=ch["display_name"],
+            current_run=current,
+            awaiting_gate=awaiting,
+        ))
+
+    return Dashboard(month_rollup=rollup, channels=cards)
