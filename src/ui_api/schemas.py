@@ -1,7 +1,7 @@
 """Response schemas for UI API. Pydantic v2 BaseModels."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel
 
@@ -71,3 +71,19 @@ class ChannelInfo(BaseModel):
     name: str
     display_name: str
     video_length_minutes: Optional[int] = None
+
+
+class TriggerRunRequest(BaseModel):
+    channel: str
+    topic: str
+
+
+class ActionAccepted(BaseModel):
+    """Response for any POST action endpoint."""
+    action_id: int
+    status: str = "accepted"
+
+
+class GateDecisionRequest(BaseModel):
+    decision: Literal["approve", "reject", "regenerate"]
+    notes: Optional[str] = None

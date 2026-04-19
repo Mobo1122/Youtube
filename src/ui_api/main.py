@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio as _asyncio
 import sqlite3
+import time as _time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,20 +15,24 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sse_starlette.sse import EventSourceResponse
 
+from src.studio import actions as _studio_actions
 from src.studio import db
 from src.studio._paths import DB_PATH, LOGS_DIR as _LOGS_DIR, PROJECT_ROOT, ensure_studio_dirs
-from src.studio.repos import RunRepo, StageRepo
+from src.studio.repos import ActionRepo, GateRepo, RunRepo, StageRepo
 from src.ui_api.deps import get_conn
 from src.ui_api.schemas import (
+    ActionAccepted,
     AwaitingGate,
     ChannelCard,
     ChannelInfo,
     CostLine,
     Dashboard,
+    GateDecisionRequest,
     MonthRollup,
     RunDetail,
     RunSummary,
     StageInfo,
+    TriggerRunRequest,
 )
 
 CHANNELS_DIR: Path = PROJECT_ROOT / "channels"
@@ -217,6 +222,114 @@ def get_artifact(
     if not target.is_file():
         raise HTTPException(404, "artifact not found")
     return FileResponse(target)
+
+
+_VALID_GATES = {"script_approval", "thumbnail_approval"}
+
+
+@app.post("/api/runs", response_model=ActionAccepted, status_code=202)
+def trigger_run(
+    req: TriggerRunRequest,
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> ActionAccepted:
+    # Enforce per-channel lock: reject if there's an active (running|paused|queued) run
+    existing = conn.execute(
+        """SELECT video_id FROM runs
+           WHERE channel = ? AND status IN ('running', 'paused', 'queued')
+           LIMIT 1""",
+        (req.channel,),
+    ).fetchone()
+    if existing:
+        raise HTTPException(409, f"channel busy: active run {existing['video_id']}")
+
+    aid = ActionRepo(conn).insert(
+        "trigger_run",
+        {"channel": req.channel, "topic": req.topic},
+        int(_time.time()),
+    )
+    _studio_actions.write_action(
+        "trigger_run", {"channel": req.channel, "topic": req.topic}
+    )
+    return ActionAccepted(action_id=aid)
+
+
+@app.post("/api/runs/{video_id}/cancel", response_model=ActionAccepted, status_code=202)
+def cancel_run(
+    video_id: str,
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> ActionAccepted:
+    run = RunRepo(conn).get(video_id)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    if run.status in {"completed", "failed", "cancelled"}:
+        raise HTTPException(409, f"run is already {run.status}")
+
+    aid = ActionRepo(conn).insert(
+        "cancel", {"video_id": video_id}, int(_time.time())
+    )
+    _studio_actions.write_action("cancel", {"video_id": video_id})
+    return ActionAccepted(action_id=aid)
+
+
+@app.post("/api/runs/{video_id}/retry", response_model=ActionAccepted, status_code=202)
+def retry_run(
+    video_id: str,
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> ActionAccepted:
+    run = RunRepo(conn).get(video_id)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    if run.status != "failed":
+        raise HTTPException(409, f"can only retry failed runs; status is {run.status}")
+
+    aid = ActionRepo(conn).insert(
+        "retry_stage",
+        {"video_id": video_id, "channel": run.channel, "topic": run.topic},
+        int(_time.time()),
+    )
+    _studio_actions.write_action(
+        "retry_stage",
+        {"video_id": video_id, "channel": run.channel, "topic": run.topic},
+    )
+    return ActionAccepted(action_id=aid)
+
+
+@app.post(
+    "/api/runs/{video_id}/gates/{gate}",
+    response_model=ActionAccepted,
+    status_code=202,
+)
+def gate_decision(
+    video_id: str,
+    gate: str,
+    req: GateDecisionRequest,
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> ActionAccepted:
+    if gate not in _VALID_GATES:
+        raise HTTPException(400, f"unknown gate: {gate}")
+    run = RunRepo(conn).get(video_id)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    if run.gate_blocked_on != gate:
+        raise HTTPException(
+            409,
+            f"run is not blocked on {gate} (blocked_on={run.gate_blocked_on!r})",
+        )
+
+    # Record decision directly in DB (pipeline polls it)
+    GateRepo(conn).record(video_id, gate, req.decision, req.notes, int(_time.time()))
+    aid = ActionRepo(conn).insert(
+        f"{req.decision}_gate",
+        {"video_id": video_id, "gate": gate, "notes": req.notes},
+        int(_time.time()),
+    )
+    return ActionAccepted(action_id=aid)
+
+
+@app.get("/api/gates/pending", response_model=list[RunSummary])
+def pending_gates(conn: sqlite3.Connection = Depends(get_conn)) -> list[RunSummary]:
+    rows = RunRepo(conn).list(status="paused")
+    return [_run_to_summary(r) for r in rows if r.gate_blocked_on]
 
 
 @app.get("/api/dashboard", response_model=Dashboard)
