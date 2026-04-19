@@ -14,3 +14,8 @@ client_secret*.json
 token*.json
 .venv/
 .pytest_cache/
+
+# Next.js (ui/web)
+ui/web/node_modules/
+ui/web/.next/
+ui/web/out/
