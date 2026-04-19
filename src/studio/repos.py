@@ -26,6 +26,8 @@ class RunRecord:
     total_cost_usd: float = 0.0
 
 
+# Note: all repos assume the connection is opened via src.studio.db.connect()
+# which uses isolation_level=None (SQLite autocommit). Writes persist immediately.
 class RunRepo:
     def __init__(self, conn: sqlite3.Connection):
         self._conn = conn
@@ -80,7 +82,9 @@ class RunRepo:
     ) -> None:
         self._conn.execute(
             """
-            UPDATE runs SET status = ?, failed_stage = ?, failure_reason = ?,
+            UPDATE runs SET status = ?,
+                            failed_stage = COALESCE(?, failed_stage),
+                            failure_reason = COALESCE(?, failure_reason),
                             finished_at = COALESCE(?, finished_at)
             WHERE video_id = ?
             """,
