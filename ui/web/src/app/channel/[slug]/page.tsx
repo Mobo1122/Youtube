@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
 
-import { api, type ChannelInfo } from "@/lib/api";
+import { api } from "@/lib/api";
 import { ChannelMasthead } from "@/components/channel/channel-masthead";
 import { RunHistoryTable } from "@/components/channel/run-history-table";
 import { Hairline } from "@/components/primitives";
@@ -24,7 +24,7 @@ export default async function ChannelDetailPage({
     notFound();
   }
 
-  const channels = (channelsRes.data ?? []) as unknown as ChannelInfo[];
+  const channels = channelsRes.data ?? [];
   const channel = channels.find((c) => c.name === slug);
   const runs = runsRes.data ?? [];
 

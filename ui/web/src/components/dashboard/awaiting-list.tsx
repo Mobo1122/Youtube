@@ -7,12 +7,6 @@ const GATE_LABELS: Record<string, string> = {
   thumbnail_approval: "thumbnail approval",
 };
 
-type AwaitingGate = {
-  gate: string;
-  video_id: string;
-  topic: string;
-};
-
 export function AwaitingList({ cards }: { cards: ChannelCard[] }) {
   return (
     <div>
@@ -21,7 +15,8 @@ export function AwaitingList({ cards }: { cards: ChannelCard[] }) {
       </SectionHeading>
       <ul className="mt-3 space-y-2">
         {cards.map((c) => {
-          const gate = c.awaiting_gate as unknown as AwaitingGate;
+          const gate = c.awaiting_gate;
+          if (!gate) return null;
           return (
             <li key={c.name}>
               <Link href={`/run/${gate.video_id}`} className="block group">

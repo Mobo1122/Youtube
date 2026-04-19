@@ -14,6 +14,7 @@ class RunSummary(BaseModel):
     created_at: int
     finished_at: Optional[int] = None
     failed_stage: Optional[str] = None
+    failure_reason: Optional[str] = None
     gate_blocked_on: Optional[str] = None
     total_cost_usd: float
     youtube_video_id: Optional[str] = None
@@ -48,13 +49,25 @@ class MonthRollup(BaseModel):
     videos_published: int
 
 
+class AwaitingGate(BaseModel):
+    video_id: str
+    gate: str
+    topic: str
+
+
 class ChannelCard(BaseModel):
     name: str
     display_name: str
     current_run: Optional[RunSummary] = None
-    awaiting_gate: Optional[dict] = None  # {video_id, gate, topic}
+    awaiting_gate: Optional[AwaitingGate] = None
 
 
 class Dashboard(BaseModel):
     month_rollup: MonthRollup
     channels: list[ChannelCard]
+
+
+class ChannelInfo(BaseModel):
+    name: str
+    display_name: str
+    video_length_minutes: Optional[int] = None

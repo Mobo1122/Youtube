@@ -19,7 +19,9 @@ from src.studio._paths import DB_PATH, LOGS_DIR as _LOGS_DIR, PROJECT_ROOT, ensu
 from src.studio.repos import RunRepo, StageRepo
 from src.ui_api.deps import get_conn
 from src.ui_api.schemas import (
+    AwaitingGate,
     ChannelCard,
+    ChannelInfo,
     CostLine,
     Dashboard,
     MonthRollup,
@@ -58,7 +60,7 @@ def healthz() -> dict:
     return {"status": "ok"}
 
 
-@app.get("/api/channels")
+@app.get("/api/channels", response_model=list[ChannelInfo])
 def list_channels() -> list[dict]:
     out: list[dict] = []
     if not CHANNELS_DIR.is_dir():
@@ -79,7 +81,8 @@ def _run_to_summary(r) -> RunSummary:
     return RunSummary(
         video_id=r.video_id, channel=r.channel, topic=r.topic,
         status=r.status, created_at=r.created_at, finished_at=r.finished_at,
-        failed_stage=r.failed_stage, gate_blocked_on=r.gate_blocked_on,
+        failed_stage=r.failed_stage, failure_reason=r.failure_reason,
+        gate_blocked_on=r.gate_blocked_on,
         total_cost_usd=r.total_cost_usd, youtube_video_id=r.youtube_video_id,
     )
 
@@ -255,11 +258,11 @@ def dashboard(conn: sqlite3.Connection = Depends(get_conn)) -> Dashboard:
 
         awaiting = None
         if current_row and current_row["gate_blocked_on"]:
-            awaiting = {
-                "video_id": current_row["video_id"],
-                "gate": current_row["gate_blocked_on"],
-                "topic": current_row["topic"],
-            }
+            awaiting = AwaitingGate(
+                video_id=current_row["video_id"],
+                gate=current_row["gate_blocked_on"],
+                topic=current_row["topic"],
+            )
 
         cards.append(ChannelCard(
             name=ch["name"],

@@ -7,14 +7,11 @@ export const api = createClient<paths>({ baseUrl: API_BASE });
 
 export type RunSummary = components["schemas"]["RunSummary"];
 export type RunDetail = components["schemas"]["RunDetail"];
-export type ChannelInfo = {
-  name: string;
-  display_name: string;
-  video_length_minutes: number | null;
-};
+export type ChannelInfo = components["schemas"]["ChannelInfo"];
 export type Dashboard = components["schemas"]["Dashboard"];
 export type MonthRollup = components["schemas"]["MonthRollup"];
 export type ChannelCard = components["schemas"]["ChannelCard"];
+export type AwaitingGate = components["schemas"]["AwaitingGate"];
 export type StageInfo = components["schemas"]["StageInfo"];
 export type CostLine = components["schemas"]["CostLine"];
 

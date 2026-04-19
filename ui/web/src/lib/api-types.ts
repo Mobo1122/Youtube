@@ -144,6 +144,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AwaitingGate */
+        AwaitingGate: {
+            /** Video Id */
+            video_id: string;
+            /** Gate */
+            gate: string;
+            /** Topic */
+            topic: string;
+        };
         /** ChannelCard */
         ChannelCard: {
             /** Name */
@@ -151,10 +160,16 @@ export interface components {
             /** Display Name */
             display_name: string;
             current_run?: components["schemas"]["RunSummary"] | null;
-            /** Awaiting Gate */
-            awaiting_gate?: {
-                [key: string]: unknown;
-            } | null;
+            awaiting_gate?: components["schemas"]["AwaitingGate"] | null;
+        };
+        /** ChannelInfo */
+        ChannelInfo: {
+            /** Name */
+            name: string;
+            /** Display Name */
+            display_name: string;
+            /** Video Length Minutes */
+            video_length_minutes?: number | null;
         };
         /** CostLine */
         CostLine: {
@@ -205,6 +220,8 @@ export interface components {
             finished_at?: number | null;
             /** Failed Stage */
             failed_stage?: string | null;
+            /** Failure Reason */
+            failure_reason?: string | null;
             /** Gate Blocked On */
             gate_blocked_on?: string | null;
             /** Total Cost Usd */
@@ -234,6 +251,8 @@ export interface components {
             finished_at?: number | null;
             /** Failed Stage */
             failed_stage?: string | null;
+            /** Failure Reason */
+            failure_reason?: string | null;
             /** Gate Blocked On */
             gate_blocked_on?: string | null;
             /** Total Cost Usd */
@@ -315,9 +334,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
+                    "application/json": components["schemas"]["ChannelInfo"][];
                 };
             };
         };

@@ -36,8 +36,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/components/schemas/ChannelInfo"
                   },
                   "type": "array",
                   "title": "Response List Channels Api Channels Get"
@@ -308,6 +307,29 @@
   },
   "components": {
     "schemas": {
+      "AwaitingGate": {
+        "properties": {
+          "video_id": {
+            "type": "string",
+            "title": "Video Id"
+          },
+          "gate": {
+            "type": "string",
+            "title": "Gate"
+          },
+          "topic": {
+            "type": "string",
+            "title": "Topic"
+          }
+        },
+        "type": "object",
+        "required": [
+          "video_id",
+          "gate",
+          "topic"
+        ],
+        "title": "AwaitingGate"
+      },
       "ChannelCard": {
         "properties": {
           "name": {
@@ -331,14 +353,12 @@
           "awaiting_gate": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/AwaitingGate"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Awaiting Gate"
+            ]
           }
         },
         "type": "object",
@@ -347,6 +367,35 @@
           "display_name"
         ],
         "title": "ChannelCard"
+      },
+      "ChannelInfo": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "video_length_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Length Minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "display_name"
+        ],
+        "title": "ChannelInfo"
       },
       "CostLine": {
         "properties": {
@@ -481,6 +530,17 @@
             ],
             "title": "Failed Stage"
           },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
           "gate_blocked_on": {
             "anyOf": [
               {
@@ -586,6 +646,17 @@
               }
             ],
             "title": "Failed Stage"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
           },
           "gate_blocked_on": {
             "anyOf": [

@@ -12,6 +12,8 @@ export function StatusPill({
     status === "completed" ? "text-moss border-moss" :
     status === "running" ? "text-ember border-ember" :
     status === "paused" ? "text-ember-dim border-ember-dim" :
+    status === "incomplete" ? "text-paper-muted border-paper-muted" :
+    status === "cancelled" ? "text-paper-muted border-paper-muted opacity-60" :
     "text-paper-muted border-rule";
 
   return (
