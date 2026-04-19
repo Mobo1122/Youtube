@@ -2,20 +2,30 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import asynccontextmanager
 from pathlib import Path
 from pathlib import Path as _P
 
 import yaml
 from fastapi import Depends, FastAPI, HTTPException
 
-from src.studio._paths import PROJECT_ROOT
+from src.studio import db
+from src.studio._paths import DB_PATH, PROJECT_ROOT, ensure_studio_dirs
 from src.studio.repos import RunRepo, StageRepo
 from src.ui_api.deps import get_conn
 from src.ui_api.schemas import CostLine, RunDetail, RunSummary, StageInfo
 
 CHANNELS_DIR: Path = PROJECT_ROOT / "channels"
 
-app = FastAPI(title="Midnight Control API", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    ensure_studio_dirs()
+    db.migrate(DB_PATH)
+    yield
+
+
+app = FastAPI(title="Midnight Control API", version="0.1.0", lifespan=lifespan)
 
 
 @app.get("/api/healthz")
