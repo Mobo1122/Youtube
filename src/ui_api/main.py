@@ -8,6 +8,7 @@ from pathlib import Path as _P
 
 import yaml
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 
 from src.studio import db
 from src.studio._paths import DB_PATH, PROJECT_ROOT, ensure_studio_dirs
@@ -26,6 +27,18 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Midnight Control API", version="0.1.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        # Tailnet origins can be added in Phase 6 when deploying
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.get("/api/healthz")
@@ -59,11 +72,33 @@ def _run_to_summary(r) -> RunSummary:
     )
 
 
+# Artifacts we care about for the UI — keep ordered for display.
+_ARTIFACT_GLOBS = (
+    "script.json",
+    "metadata.json",
+    "audio/narration.mp3",
+    "audio/narration.srt",
+    "audio/music.mp3",
+    "video/final.mp4",
+    "video/final_shorts.mp4",
+    "thumbnails/*.png",
+)
+
+_MAX_ARTIFACTS = 50
+
+
 def _list_artifacts(output_dir: str) -> list[str]:
     p = _P(output_dir)
     if not p.is_dir():
         return []
-    return sorted(str(f.relative_to(p)) for f in p.rglob("*") if f.is_file())
+    out: list[str] = []
+    for pattern in _ARTIFACT_GLOBS:
+        for match in sorted(p.glob(pattern)):
+            if match.is_file():
+                out.append(str(match.relative_to(p)))
+                if len(out) >= _MAX_ARTIFACTS:
+                    return out
+    return out
 
 
 @app.get("/api/runs", response_model=list[RunSummary])

@@ -5,7 +5,6 @@ One-off utility — safe to run multiple times (idempotent via video_id PK check
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 from typing import Optional
 
@@ -51,13 +50,14 @@ def backfill_from_output(output_dir: Path, db_path: Path) -> dict:
 
                 stages = data.get("stages", {})
                 status, failed_stage = _derive_status(stages)
+                created_at = int(meta.stat().st_mtime)
 
                 rec.runs.insert(RunRecord(
                     video_id=video_id,
                     channel=channel,
                     topic=data.get("topic", ""),
                     status=status,
-                    created_at=int(time.time()),
+                    created_at=created_at,
                     output_dir=str(vid_dir),
                     failed_stage=failed_stage,
                     total_cost_usd=float(data.get("total_cost_usd", 0.0)),

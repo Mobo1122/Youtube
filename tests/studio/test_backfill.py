@@ -93,3 +93,31 @@ def test_backfill_skips_dirs_without_metadata(tmp_path: Path):
     db.migrate(dbp)
     stats = backfill_from_output(output_dir=out, db_path=dbp)
     assert stats["runs_inserted"] == 0
+
+
+def test_backfill_uses_file_mtime_for_created_at(tmp_path: Path):
+    import os
+    out = tmp_path / "out"
+    for channel, vid, mtime in [
+        ("reddit_sleep", "old", 1_700_000_000),
+        ("reddit_sleep", "new", 1_800_000_000),
+    ]:
+        d = out / channel / vid
+        d.mkdir(parents=True)
+        meta = d / "metadata.json"
+        meta.write_text(f'{{"video_id": "{vid}", "topic": "t", "stages": {{}}}}')
+        os.utime(meta, (mtime, mtime))
+    dbp = tmp_path / "state.db"
+    db.migrate(dbp)
+    backfill_from_output(output_dir=out, db_path=dbp)
+
+    rec = StateRecorder(dbp)
+    try:
+        runs = rec.runs.list()
+        # list() orders by created_at DESC
+        assert runs[0].video_id == "new"
+        assert runs[0].created_at == 1_800_000_000
+        assert runs[1].video_id == "old"
+        assert runs[1].created_at == 1_700_000_000
+    finally:
+        rec.close()
