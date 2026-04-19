@@ -96,6 +96,33 @@ def _mark_stage(state: PipelineState, stage_name: str, status: StageStatus) -> N
     state.stages[stage_name] = status
 
 
+def _wait_for_gate_decision(
+    video_id: str, gate: str, recorder: StateRecorder,
+) -> str:
+    """Block until a gate_decisions row appears for (video_id, gate).
+
+    Returns the decision string: 'approve' | 'reject' | 'regenerate'.
+
+    Checks every 2s. Also checks for cancel actions — if cancelled, raises
+    PipelineCancelled.
+    """
+    import time as _t
+
+    recorder.gate_blocked(video_id, gate)
+    click.echo(f"  ⏸  paused at gate: {gate} (awaiting UI decision)")
+    while True:
+        if _check_for_cancel(video_id):
+            recorder.gate_unblocked(video_id)
+            raise PipelineCancelled()
+        latest = recorder.peek_gate_decision(video_id, gate)
+        if latest is not None and latest.get("decision"):
+            decision = latest["decision"]
+            recorder.gate_unblocked(video_id)
+            click.echo(f"  ▶  gate {gate} decision: {decision}")
+            return decision
+        _t.sleep(2)
+
+
 async def _run_pipeline(
     topic: str,
     channel_name: str,
@@ -210,6 +237,26 @@ async def _run_pipeline(
         if script is None:
             raise click.ClickException("No script available. Cannot proceed.")
 
+        # ---- Gate: Script Approval ----
+        # Pause for UI approval after script exists, before audio begins.
+        if state.script is not None and not _stage_completed(state, "audio_production"):
+            decision = _wait_for_gate_decision(
+                video_id, "script_approval", recorder,
+            )
+            if decision == "reject":
+                recorder.run_cancelled(video_id, reason="script rejected at gate")
+                raise PipelineCancelled()
+            if decision == "regenerate":
+                # Clear the completed marker so the next invocation regenerates.
+                _mark_stage(state, "script_generation", StageStatus.PENDING)
+                state.script = None
+                save_pipeline_state(state, root_dir)
+                click.echo("  ↻ script regenerate requested — exiting for retry.")
+                recorder.run_cancelled(
+                    video_id, reason="script regenerate requested",
+                )
+                raise PipelineCancelled()
+
         # ---- Stage 2: Audio Production ----
         if not _stage_completed(state, "audio_production"):
             if _check_for_cancel(video_id):
@@ -308,6 +355,31 @@ async def _run_pipeline(
         else:
             click.echo("Stage 5/5: Thumbnail generation (skipped - already completed)")
 
+        # ---- Gate: Thumbnail Approval ----
+        # Pause for UI approval after thumbnails exist, before upload begins.
+        if (
+            upload
+            and state.thumbnails
+            and not _stage_completed(state, "youtube_upload")
+        ):
+            decision = _wait_for_gate_decision(
+                video_id, "thumbnail_approval", recorder,
+            )
+            if decision == "reject":
+                recorder.run_cancelled(
+                    video_id, reason="thumbnails rejected at gate",
+                )
+                raise PipelineCancelled()
+            if decision == "regenerate":
+                _mark_stage(state, "thumbnail_generation", StageStatus.PENDING)
+                state.thumbnails = []
+                save_pipeline_state(state, root_dir)
+                click.echo("  ↻ thumbnail regenerate requested — exiting for retry.")
+                recorder.run_cancelled(
+                    video_id, reason="thumbnails regenerate requested",
+                )
+                raise PipelineCancelled()
+
         # ---- Optional: YouTube Upload ----
         if upload and not _stage_completed(state, "youtube_upload"):
             if _check_for_cancel(video_id):
@@ -377,7 +449,14 @@ async def _run_pipeline(
 
         return state
     except PipelineCancelled:
-        recorder.run_cancelled(video_id, reason="cancelled by user")
+        # Preserve any more-specific reason already recorded (e.g. gate reject).
+        existing = recorder.get_run(video_id)
+        reason = (
+            existing.failure_reason
+            if existing is not None and existing.failure_reason
+            else "cancelled by user"
+        )
+        recorder.run_cancelled(video_id, reason=reason)
         click.echo("Pipeline cancelled.")
         return state
     finally:
