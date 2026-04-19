@@ -1,7 +1,13 @@
+import Link from "next/link";
+
 export function Header() {
   const now = new Date();
-  const weekday = now.toLocaleDateString("en-US", { weekday: "short" }).toUpperCase();
-  const day = now.toLocaleDateString("en-US", { day: "2-digit", month: "short" }).toUpperCase();
+  const weekday = now
+    .toLocaleDateString("en-US", { weekday: "short" })
+    .toUpperCase();
+  const day = now
+    .toLocaleDateString("en-US", { day: "2-digit", month: "short" })
+    .toUpperCase();
   const time = now.toLocaleTimeString("en-US", { hour12: false });
 
   return (
@@ -12,9 +18,17 @@ export function Header() {
       >
         MIDNIGHT &middot; <span className="text-paper-muted">CONTROL</span>
       </h1>
-      <span className="font-mono text-sm text-paper-muted tabular-nums">
-        {weekday} {day} &middot; {time}
-      </span>
+      <div className="flex items-baseline gap-6">
+        <Link
+          href="/gates"
+          className="font-mono text-xs text-paper-muted hover:text-ember uppercase tracking-[0.2em]"
+        >
+          gates
+        </Link>
+        <span className="font-mono text-sm text-paper-muted tabular-nums">
+          {weekday} {day} &middot; {time}
+        </span>
+      </div>
     </div>
   );
 }
