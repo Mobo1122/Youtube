@@ -21,6 +21,9 @@ from src.models import (
     VideoScript,
 )
 from src.script_generator import ScriptGenerator
+from src.studio import db as studio_db
+from src.studio._paths import DB_PATH, ensure_studio_dirs
+from src.studio.recorder import StateRecorder
 from src.thumbnail_generator import ThumbnailGenerator
 from src.utils import (
     ensure_output_dirs,
@@ -94,183 +97,234 @@ async def _run_pipeline(
             topic=topic,
         )
 
-    # ---- Stage 1: Script Generation ----
-    if not _stage_completed(state, "script_generation"):
-        click.echo("Stage 1/5: Script generation...")
-        _mark_stage(state, "script_generation", StageStatus.RUNNING)
-        save_pipeline_state(state, root_dir)
-
-        if getattr(channel, "reddit_sourcing", None):
-            # Reddit-sourced script generation
-            from src.reddit_sourcer import RedditSourcer
-            from src.reddit_script_generator import RedditScriptGenerator
-
-            click.echo("  Sourcing real Reddit stories...")
-            sourcer = RedditSourcer(
-                min_words=channel.reddit_sourcing.get("min_story_words", 200),
-                min_score=channel.reddit_sourcing.get("min_score", 50),
+    # Studio DB recording: mirror stage lifecycle to the state index.
+    ensure_studio_dirs()
+    studio_db.migrate(DB_PATH)
+    recorder = StateRecorder(DB_PATH)
+    try:
+        if recorder.get_run(video_id) is None:
+            recorder.run_started(
+                video_id=video_id,
+                channel=channel_name,
+                topic=topic,
+                output_dir=str(root_dir),
             )
-            exclude_ids = RedditSourcer.load_used_post_ids(
-                config.output_dir, channel_name,
-            )
-            stories = await sourcer.fetch_stories(
-                theme=topic,
-                target_word_count=int(channel.video_length_minutes * 130),
-                exclude_ids=exclude_ids,
-                channel_config_subs=channel.reddit_sourcing,
-            )
-            sourcer.save_stories(stories, root_dir / "reddit_stories.json")
-            click.echo(f"  Sourced {len(stories)} Reddit stories.")
 
-            reddit_gen = RedditScriptGenerator(config)
-            script = await reddit_gen.generate_reddit_script(stories, channel)
+        # ---- Stage 1: Script Generation ----
+        if not _stage_completed(state, "script_generation"):
+            click.echo("Stage 1/5: Script generation...")
+            _mark_stage(state, "script_generation", StageStatus.RUNNING)
+            save_pipeline_state(state, root_dir)
+            recorder.stage_started(video_id, "script_generation")
+            try:
+                if getattr(channel, "reddit_sourcing", None):
+                    # Reddit-sourced script generation
+                    from src.reddit_sourcer import RedditSourcer
+                    from src.reddit_script_generator import RedditScriptGenerator
 
-            # Save used post IDs for deduplication
-            new_ids = [s.post_id for s in stories]
-            RedditSourcer.save_used_post_ids(config.output_dir, channel_name, new_ids)
+                    click.echo("  Sourcing real Reddit stories...")
+                    sourcer = RedditSourcer(
+                        min_words=channel.reddit_sourcing.get("min_story_words", 200),
+                        min_score=channel.reddit_sourcing.get("min_score", 50),
+                    )
+                    exclude_ids = RedditSourcer.load_used_post_ids(
+                        config.output_dir, channel_name,
+                    )
+                    stories = await sourcer.fetch_stories(
+                        theme=topic,
+                        target_word_count=int(channel.video_length_minutes * 130),
+                        exclude_ids=exclude_ids,
+                        channel_config_subs=channel.reddit_sourcing,
+                    )
+                    sourcer.save_stories(stories, root_dir / "reddit_stories.json")
+                    click.echo(f"  Sourced {len(stories)} Reddit stories.")
+
+                    reddit_gen = RedditScriptGenerator(config)
+                    script = await reddit_gen.generate_reddit_script(stories, channel)
+
+                    # Save used post IDs for deduplication
+                    new_ids = [s.post_id for s in stories]
+                    RedditSourcer.save_used_post_ids(config.output_dir, channel_name, new_ids)
+                else:
+                    # Standard script generation (all other channels)
+                    script_gen = ScriptGenerator(config)
+                    script = await script_gen.generate_script(topic, channel)
+
+                ScriptGenerator(config).save_script(script, root_dir / "script.json")
+                state.script = script
+
+                _mark_stage(state, "script_generation", StageStatus.COMPLETED)
+                save_pipeline_state(state, root_dir)
+                recorder.stage_completed(video_id, "script_generation")
+                click.echo("  Script generation complete.")
+            except Exception as e:
+                recorder.stage_failed(video_id, "script_generation", str(e))
+                raise
         else:
-            # Standard script generation (all other channels)
-            script_gen = ScriptGenerator(config)
-            script = await script_gen.generate_script(topic, channel)
+            click.echo("Stage 1/5: Script generation (skipped - already completed)")
 
-        ScriptGenerator(config).save_script(script, root_dir / "script.json")
-        state.script = script
+        script = state.script
+        if script is None:
+            raise click.ClickException("No script available. Cannot proceed.")
 
-        _mark_stage(state, "script_generation", StageStatus.COMPLETED)
+        # ---- Stage 2: Audio Production ----
+        if not _stage_completed(state, "audio_production"):
+            click.echo("Stage 2/5: Audio production...")
+            _mark_stage(state, "audio_production", StageStatus.RUNNING)
+            save_pipeline_state(state, root_dir)
+            recorder.stage_started(video_id, "audio_production")
+            try:
+                audio_prod = AudioProducer(config)
+                audio = await audio_prod.produce(script, dirs, channel)
+                state.audio = audio
+
+                _mark_stage(state, "audio_production", StageStatus.COMPLETED)
+                save_pipeline_state(state, root_dir)
+                recorder.stage_completed(video_id, "audio_production")
+                click.echo("  Audio production complete.")
+            except Exception as e:
+                recorder.stage_failed(video_id, "audio_production", str(e))
+                raise
+        else:
+            click.echo("Stage 2/5: Audio production (skipped - already completed)")
+
+        audio = state.audio
+        if audio is None:
+            raise click.ClickException("No audio assets available. Cannot proceed.")
+
+        # ---- Stage 3: Video Clip Generation ----
+        if not _stage_completed(state, "video_clip_generation"):
+            click.echo("Stage 3/5: Video clip generation...")
+            _mark_stage(state, "video_clip_generation", StageStatus.RUNNING)
+            save_pipeline_state(state, root_dir)
+            recorder.stage_started(video_id, "video_clip_generation")
+            try:
+                video_gen = VideoGenerator(config)
+                clips = await video_gen.generate_all_clips(script, dirs)
+                state.video_clips = clips
+
+                _mark_stage(state, "video_clip_generation", StageStatus.COMPLETED)
+                save_pipeline_state(state, root_dir)
+                recorder.stage_completed(video_id, "video_clip_generation")
+                click.echo("  Video clip generation complete.")
+            except Exception as e:
+                recorder.stage_failed(video_id, "video_clip_generation", str(e))
+                raise
+        else:
+            click.echo("Stage 3/5: Video clip generation (skipped - already completed)")
+
+        clips = state.video_clips
+
+        # ---- Stage 4: Video Assembly ----
+        if not _stage_completed(state, "video_assembly"):
+            click.echo("Stage 4/5: Video assembly...")
+            _mark_stage(state, "video_assembly", StageStatus.RUNNING)
+            save_pipeline_state(state, root_dir)
+            recorder.stage_started(video_id, "video_assembly")
+            try:
+                assembler = VideoAssembler(config)
+                video_assets = await assembler.assemble(clips, audio, dirs)
+                state.video_assets = video_assets
+
+                _mark_stage(state, "video_assembly", StageStatus.COMPLETED)
+                save_pipeline_state(state, root_dir)
+                recorder.stage_completed(video_id, "video_assembly")
+                click.echo("  Video assembly complete.")
+            except Exception as e:
+                recorder.stage_failed(video_id, "video_assembly", str(e))
+                raise
+        else:
+            click.echo("Stage 4/5: Video assembly (skipped - already completed)")
+
+        # ---- Stage 5: Thumbnail Generation ----
+        if not _stage_completed(state, "thumbnail_generation"):
+            click.echo("Stage 5/5: Thumbnail generation...")
+            _mark_stage(state, "thumbnail_generation", StageStatus.RUNNING)
+            save_pipeline_state(state, root_dir)
+            recorder.stage_started(video_id, "thumbnail_generation")
+            try:
+                thumb_gen = ThumbnailGenerator(config)
+                thumbnails = await thumb_gen.generate(script, dirs, channel)
+                state.thumbnails = thumbnails
+
+                _mark_stage(state, "thumbnail_generation", StageStatus.COMPLETED)
+                save_pipeline_state(state, root_dir)
+                recorder.stage_completed(video_id, "thumbnail_generation")
+                click.echo("  Thumbnail generation complete.")
+            except Exception as e:
+                recorder.stage_failed(video_id, "thumbnail_generation", str(e))
+                raise
+        else:
+            click.echo("Stage 5/5: Thumbnail generation (skipped - already completed)")
+
+        # ---- Optional: YouTube Upload ----
+        if upload and not _stage_completed(state, "youtube_upload"):
+            click.echo("Uploading to YouTube...")
+            _mark_stage(state, "youtube_upload", StageStatus.RUNNING)
+            save_pipeline_state(state, root_dir)
+            recorder.stage_started(video_id, "youtube_upload")
+            try:
+                if state.video_assets is None:
+                    raise click.ClickException("No video assets available for upload.")
+
+                # Build rich description with chapters, affiliates, and cross-promo
+                description = build_description(
+                    script, channel,
+                    actual_segment_durations=audio.segment_durations if audio.segment_durations else None,
+                )
+
+                uploader = YouTubeUploader(config, channel=channel)
+                upload_result = uploader.upload(
+                    video_path=state.video_assets.assembled_path,
+                    title=script.title,
+                    description=description,
+                    tags=script.tags,
+                    category_id=config.youtube.default_category_id,
+                    privacy=config.youtube.default_privacy,
+                    thumbnail_path=state.thumbnails[0].path if state.thumbnails else None,
+                )
+                state.upload_result = upload_result
+                click.echo(f"  Upload complete: {upload_result.url}")
+
+                # Upload Shorts version if available
+                if state.video_assets.shorts_path and channel.shorts_enabled:
+                    click.echo("  Uploading Shorts version...")
+                    shorts_title = f"{script.title} #shorts"
+                    if len(shorts_title) > 100:
+                        shorts_title = f"{script.title[:90]}... #shorts"
+                    shorts_result = uploader.upload(
+                        video_path=state.video_assets.shorts_path,
+                        title=shorts_title,
+                        description=(
+                            f"{script.description}\n\n"
+                            f"Watch the full story: https://youtu.be/{upload_result.video_id}"
+                        ),
+                        tags=script.tags + ["shorts", "sleep story short"],
+                        category_id=config.youtube.default_category_id,
+                        privacy=config.youtube.default_privacy,
+                    )
+                    click.echo(f"  Shorts upload complete: {shorts_result.url}")
+
+                _mark_stage(state, "youtube_upload", StageStatus.COMPLETED)
+                save_pipeline_state(state, root_dir)
+                recorder.stage_completed(video_id, "youtube_upload")
+                click.echo(f"  All uploads complete.")
+            except Exception as e:
+                recorder.stage_failed(video_id, "youtube_upload", str(e))
+                raise
+
+        # Final save
         save_pipeline_state(state, root_dir)
-        click.echo("  Script generation complete.")
-    else:
-        click.echo("Stage 1/5: Script generation (skipped - already completed)")
 
-    script = state.script
-    if script is None:
-        raise click.ClickException("No script available. Cannot proceed.")
+        # Mark run complete; include YouTube video ID when available.
+        if state.upload_result is not None:
+            recorder.run_completed(video_id, youtube_video_id=state.upload_result.video_id)
+        else:
+            recorder.run_completed(video_id)
 
-    # ---- Stage 2: Audio Production ----
-    if not _stage_completed(state, "audio_production"):
-        click.echo("Stage 2/5: Audio production...")
-        _mark_stage(state, "audio_production", StageStatus.RUNNING)
-        save_pipeline_state(state, root_dir)
-
-        audio_prod = AudioProducer(config)
-        audio = await audio_prod.produce(script, dirs, channel)
-        state.audio = audio
-
-        _mark_stage(state, "audio_production", StageStatus.COMPLETED)
-        save_pipeline_state(state, root_dir)
-        click.echo("  Audio production complete.")
-    else:
-        click.echo("Stage 2/5: Audio production (skipped - already completed)")
-
-    audio = state.audio
-    if audio is None:
-        raise click.ClickException("No audio assets available. Cannot proceed.")
-
-    # ---- Stage 3: Video Clip Generation ----
-    if not _stage_completed(state, "video_clip_generation"):
-        click.echo("Stage 3/5: Video clip generation...")
-        _mark_stage(state, "video_clip_generation", StageStatus.RUNNING)
-        save_pipeline_state(state, root_dir)
-
-        video_gen = VideoGenerator(config)
-        clips = await video_gen.generate_all_clips(script, dirs)
-        state.video_clips = clips
-
-        _mark_stage(state, "video_clip_generation", StageStatus.COMPLETED)
-        save_pipeline_state(state, root_dir)
-        click.echo("  Video clip generation complete.")
-    else:
-        click.echo("Stage 3/5: Video clip generation (skipped - already completed)")
-
-    clips = state.video_clips
-
-    # ---- Stage 4: Video Assembly ----
-    if not _stage_completed(state, "video_assembly"):
-        click.echo("Stage 4/5: Video assembly...")
-        _mark_stage(state, "video_assembly", StageStatus.RUNNING)
-        save_pipeline_state(state, root_dir)
-
-        assembler = VideoAssembler(config)
-        video_assets = await assembler.assemble(clips, audio, dirs)
-        state.video_assets = video_assets
-
-        _mark_stage(state, "video_assembly", StageStatus.COMPLETED)
-        save_pipeline_state(state, root_dir)
-        click.echo("  Video assembly complete.")
-    else:
-        click.echo("Stage 4/5: Video assembly (skipped - already completed)")
-
-    # ---- Stage 5: Thumbnail Generation ----
-    if not _stage_completed(state, "thumbnail_generation"):
-        click.echo("Stage 5/5: Thumbnail generation...")
-        _mark_stage(state, "thumbnail_generation", StageStatus.RUNNING)
-        save_pipeline_state(state, root_dir)
-
-        thumb_gen = ThumbnailGenerator(config)
-        thumbnails = await thumb_gen.generate(script, dirs, channel)
-        state.thumbnails = thumbnails
-
-        _mark_stage(state, "thumbnail_generation", StageStatus.COMPLETED)
-        save_pipeline_state(state, root_dir)
-        click.echo("  Thumbnail generation complete.")
-    else:
-        click.echo("Stage 5/5: Thumbnail generation (skipped - already completed)")
-
-    # ---- Optional: YouTube Upload ----
-    if upload and not _stage_completed(state, "youtube_upload"):
-        click.echo("Uploading to YouTube...")
-        _mark_stage(state, "youtube_upload", StageStatus.RUNNING)
-        save_pipeline_state(state, root_dir)
-
-        if state.video_assets is None:
-            raise click.ClickException("No video assets available for upload.")
-
-        # Build rich description with chapters, affiliates, and cross-promo
-        description = build_description(
-            script, channel,
-            actual_segment_durations=audio.segment_durations if audio.segment_durations else None,
-        )
-
-        uploader = YouTubeUploader(config, channel=channel)
-        upload_result = uploader.upload(
-            video_path=state.video_assets.assembled_path,
-            title=script.title,
-            description=description,
-            tags=script.tags,
-            category_id=config.youtube.default_category_id,
-            privacy=config.youtube.default_privacy,
-            thumbnail_path=state.thumbnails[0].path if state.thumbnails else None,
-        )
-        state.upload_result = upload_result
-        click.echo(f"  Upload complete: {upload_result.url}")
-
-        # Upload Shorts version if available
-        if state.video_assets.shorts_path and channel.shorts_enabled:
-            click.echo("  Uploading Shorts version...")
-            shorts_title = f"{script.title} #shorts"
-            if len(shorts_title) > 100:
-                shorts_title = f"{script.title[:90]}... #shorts"
-            shorts_result = uploader.upload(
-                video_path=state.video_assets.shorts_path,
-                title=shorts_title,
-                description=(
-                    f"{script.description}\n\n"
-                    f"Watch the full story: https://youtu.be/{upload_result.video_id}"
-                ),
-                tags=script.tags + ["shorts", "sleep story short"],
-                category_id=config.youtube.default_category_id,
-                privacy=config.youtube.default_privacy,
-            )
-            click.echo(f"  Shorts upload complete: {shorts_result.url}")
-
-        _mark_stage(state, "youtube_upload", StageStatus.COMPLETED)
-        save_pipeline_state(state, root_dir)
-        click.echo(f"  All uploads complete.")
-
-    # Final save
-    save_pipeline_state(state, root_dir)
-
-    return state
+        return state
+    finally:
+        recorder.close()
 
 
 def _load_topics_from_file(topics_path: Path) -> List[str]:
