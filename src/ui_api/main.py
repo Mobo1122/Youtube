@@ -1,6 +1,7 @@
 """FastAPI app for the Midnight Control UI."""
 from __future__ import annotations
 
+import asyncio as _asyncio
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,9 +10,10 @@ from pathlib import Path as _P
 import yaml
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from sse_starlette.sse import EventSourceResponse
 
 from src.studio import db
-from src.studio._paths import DB_PATH, PROJECT_ROOT, ensure_studio_dirs
+from src.studio._paths import DB_PATH, LOGS_DIR as _LOGS_DIR, PROJECT_ROOT, ensure_studio_dirs
 from src.studio.repos import RunRepo, StageRepo
 from src.ui_api.deps import get_conn
 from src.ui_api.schemas import CostLine, RunDetail, RunSummary, StageInfo
@@ -135,3 +137,51 @@ def run_detail(
         costs=[CostLine(**dict(c)) for c in cost_rows],
         artifacts=_list_artifacts(run.output_dir),
     )
+
+
+def _log_path_for(run) -> _P:
+    return _LOGS_DIR / run.channel / f"{run.video_id}.log"
+
+
+@app.get("/api/runs/{video_id}/logs")
+def get_logs(
+    video_id: str,
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> dict:
+    run = RunRepo(conn).get(video_id)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    log_path = _log_path_for(run)
+    return {
+        "video_id": video_id,
+        "lines": log_path.read_text().splitlines() if log_path.exists() else [],
+    }
+
+
+@app.get("/api/runs/{video_id}/logs/stream")
+async def stream_logs(
+    video_id: str,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    run = RunRepo(conn).get(video_id)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    log_path = _log_path_for(run)
+
+    async def event_gen():
+        # Replay the last 500 lines so the UI has context immediately
+        if log_path.exists():
+            tail = log_path.read_text().splitlines()[-500:]
+            for line in tail:
+                yield {"data": line}
+        position = log_path.stat().st_size if log_path.exists() else 0
+        while True:
+            if log_path.exists() and log_path.stat().st_size > position:
+                with log_path.open() as f:
+                    f.seek(position)
+                    for line in f:
+                        yield {"data": line.rstrip("\n")}
+                    position = f.tell()
+            await _asyncio.sleep(0.5)
+
+    return EventSourceResponse(event_gen())
