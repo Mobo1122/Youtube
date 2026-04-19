@@ -102,3 +102,54 @@ class RunRepo:
             "UPDATE runs SET gate_blocked_on = ? WHERE video_id = ?",
             (gate, video_id),
         )
+
+
+# ---- Stages -------------------------------------------------------------
+
+@dataclass
+class StageRecord:
+    video_id: str
+    name: str
+    status: str
+    started_at: Optional[int] = None
+    finished_at: Optional[int] = None
+    progress: float = 0.0
+    message: Optional[str] = None
+
+
+class StageRepo:
+    # Insertion order preserved via SQLite ROWID ordering in list(), which
+    # is sufficient for our fixed pipeline stage list.
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def upsert(self, rec: StageRecord) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO stages (video_id, name, status, started_at,
+                                finished_at, progress, message)
+            VALUES (:video_id, :name, :status, :started_at,
+                    :finished_at, :progress, :message)
+            ON CONFLICT(video_id, name) DO UPDATE SET
+                status      = excluded.status,
+                started_at  = COALESCE(excluded.started_at, stages.started_at),
+                finished_at = COALESCE(excluded.finished_at, stages.finished_at),
+                progress    = excluded.progress,
+                message     = excluded.message
+            """,
+            asdict(rec),
+        )
+
+    def list(self, video_id: str) -> list[StageRecord]:
+        rows = self._conn.execute(
+            "SELECT * FROM stages WHERE video_id = ? ORDER BY rowid", (video_id,)
+        ).fetchall()
+        return [StageRecord(**dict(r)) for r in rows]
+
+    def update_progress(
+        self, video_id: str, name: str, progress: float, message: str | None = None
+    ) -> None:
+        self._conn.execute(
+            "UPDATE stages SET progress = ?, message = ? WHERE video_id = ? AND name = ?",
+            (progress, message, video_id, name),
+        )
