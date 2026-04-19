@@ -10,6 +10,7 @@ from pathlib import Path as _P
 import yaml
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from sse_starlette.sse import EventSourceResponse
 
 from src.studio import db
@@ -185,3 +186,22 @@ async def stream_logs(
             await _asyncio.sleep(0.5)
 
     return EventSourceResponse(event_gen())
+
+
+@app.get("/api/runs/{video_id}/artifacts/{path:path}")
+def get_artifact(
+    video_id: str, path: str,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    run = RunRepo(conn).get(video_id)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    base = _P(run.output_dir).resolve()
+    target = (base / path).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError:
+        raise HTTPException(400, "invalid path")
+    if not target.is_file():
+        raise HTTPException(404, "artifact not found")
+    return FileResponse(target)
