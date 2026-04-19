@@ -253,3 +253,46 @@ class GateRepo:
             (video_id, gate),
         ).fetchone()
         return dict(row) if row else None
+
+
+# ---- Actions ------------------------------------------------------------
+
+import json as _json
+
+
+class ActionRepo:
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def insert(self, action_type: str, payload: dict, created_at: int) -> int:
+        cur = self._conn.execute(
+            """
+            INSERT INTO actions (action_type, payload_json, created_at)
+            VALUES (?, ?, ?)
+            """,
+            (action_type, _json.dumps(payload), created_at),
+        )
+        return int(cur.lastrowid)
+
+    def list_pending(self) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT * FROM actions WHERE consumed_at IS NULL ORDER BY id"
+        ).fetchall()
+        out: list[dict] = []
+        for r in rows:
+            d = dict(r)
+            d["payload"] = _json.loads(d.pop("payload_json"))
+            out.append(d)
+        return out
+
+    def mark_consumed(
+        self, action_id: int, result: str,
+        error: Optional[str], consumed_at: int,
+    ) -> None:
+        self._conn.execute(
+            """
+            UPDATE actions SET consumed_at = ?, result = ?, error = ?
+            WHERE id = ?
+            """,
+            (consumed_at, result, error, action_id),
+        )
