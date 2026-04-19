@@ -1,6 +1,8 @@
 import { notFound } from "next/navigation";
 import { api } from "@/lib/api";
 import { RunMasthead } from "@/components/run/run-masthead";
+import { RunActions } from "@/components/run/run-actions";
+import { GatePanel } from "@/components/run/gate-panel";
 import { StageList } from "@/components/run/stage-list";
 import { CostPanel } from "@/components/run/cost-panel";
 import { ArtifactsPanel } from "@/components/run/artifacts-panel";
@@ -26,10 +28,16 @@ export default async function RunDetailPage({
   return (
     <main className="max-w-6xl mx-auto px-8 py-10">
       <RunMasthead run={run} />
+      <div className="mt-4">
+        <RunActions videoId={run.video_id} status={run.status} />
+      </div>
       <Hairline className="my-8" />
 
       <div className="grid grid-cols-1 lg:grid-cols-[2fr_1fr] gap-10">
         <section className="min-w-0">
+          {run.gate_blocked_on && (
+            <GatePanel videoId={run.video_id} gate={run.gate_blocked_on} />
+          )}
           {run.failed_stage && (
             <div className="mb-6 border-l-2 border-crimson pl-4 py-3 bg-ink-raised">
               <div className="font-display text-xs tracking-[0.22em] uppercase text-crimson">
