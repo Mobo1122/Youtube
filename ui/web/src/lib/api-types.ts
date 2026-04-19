@@ -192,6 +192,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/costs/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Costs Summary */
+        get: operations["costs_summary_api_costs_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/dashboard": {
         parameters: {
             query?: never;
@@ -263,6 +280,28 @@ export interface components {
             cost_usd: number;
             /** Occurred At */
             occurred_at: number;
+        };
+        /** CostSummary */
+        CostSummary: {
+            /** Month */
+            month: string;
+            /** Rows */
+            rows: components["schemas"]["CostSummaryRow"][];
+            /** Total Usd */
+            total_usd: number;
+            /** By Provider */
+            by_provider: {
+                [key: string]: number;
+            };
+        };
+        /** CostSummaryRow */
+        CostSummaryRow: {
+            /** Channel */
+            channel: string;
+            /** Total Usd */
+            total_usd: number;
+            /** Runs */
+            runs: number;
         };
         /** Dashboard */
         Dashboard: {
@@ -745,6 +784,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunSummary"][];
+                };
+            };
+        };
+    };
+    costs_summary_api_costs_summary_get: {
+        parameters: {
+            query?: {
+                month?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -480,6 +480,52 @@
         }
       }
     },
+    "/api/costs/summary": {
+      "get": {
+        "summary": "Costs Summary",
+        "operationId": "costs_summary_api_costs_summary_get",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Month"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/dashboard": {
       "get": {
         "summary": "Dashboard",
@@ -637,6 +683,63 @@
           "occurred_at"
         ],
         "title": "CostLine"
+      },
+      "CostSummary": {
+        "properties": {
+          "month": {
+            "type": "string",
+            "title": "Month"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/CostSummaryRow"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "total_usd": {
+            "type": "number",
+            "title": "Total Usd"
+          },
+          "by_provider": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "By Provider"
+          }
+        },
+        "type": "object",
+        "required": [
+          "month",
+          "rows",
+          "total_usd",
+          "by_provider"
+        ],
+        "title": "CostSummary"
+      },
+      "CostSummaryRow": {
+        "properties": {
+          "channel": {
+            "type": "string",
+            "title": "Channel"
+          },
+          "total_usd": {
+            "type": "number",
+            "title": "Total Usd"
+          },
+          "runs": {
+            "type": "integer",
+            "title": "Runs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "channel",
+          "total_usd",
+          "runs"
+        ],
+        "title": "CostSummaryRow"
       },
       "Dashboard": {
         "properties": {
