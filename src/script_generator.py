@@ -11,16 +11,23 @@ from anthropic import AsyncAnthropic
 
 from src.config import ChannelConfig, PipelineConfig
 from src.models import ScriptSegment, TopicIdea, VideoScript
+from src.studio.cost_sink import record_cost
 
 logger = logging.getLogger(__name__)
+
+# Claude Sonnet 4.5 rates: $3/M input tokens, $15/M output tokens
+_ANTHROPIC_INPUT_USD_PER_TOKEN = 3.0 / 1_000_000
+_ANTHROPIC_OUTPUT_USD_PER_TOKEN = 15.0 / 1_000_000
 
 
 class ScriptGenerator:
     """Generates video scripts and topic ideas using Claude."""
 
-    def __init__(self, config: PipelineConfig) -> None:
+    def __init__(self, config: PipelineConfig, video_id: str | None = None) -> None:
         self.config = config
         self.client = AsyncAnthropic(api_key=config.anthropic.api_key)
+        # video_id is optional so stage-level CLI callers still work
+        self.video_id = video_id
 
     async def generate_script(self, topic: str, channel: ChannelConfig) -> VideoScript:
         """Build a prompt, call Claude, and parse the JSON response into a VideoScript.
@@ -321,6 +328,26 @@ Use "low", "medium", or "high" for estimated_views_potential."""
                 "Consider increasing max_tokens in config.",
                 self.config.anthropic.max_tokens,
             )
+
+        # Record token cost to the studio ledger (no-op without video_id)
+        try:
+            usage = message.usage
+            in_tokens = getattr(usage, "input_tokens", 0) or 0
+            out_tokens = getattr(usage, "output_tokens", 0) or 0
+            cost = (
+                in_tokens * _ANTHROPIC_INPUT_USD_PER_TOKEN
+                + out_tokens * _ANTHROPIC_OUTPUT_USD_PER_TOKEN
+            )
+            record_cost(
+                self.video_id,
+                stage="script_generation",
+                provider="anthropic",
+                units=float(in_tokens + out_tokens),
+                unit_type="tokens",
+                cost_usd=cost,
+            )
+        except Exception:
+            logger.exception("failed to record anthropic cost")
 
         text = message.content[0].text
 

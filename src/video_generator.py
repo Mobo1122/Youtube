@@ -15,6 +15,7 @@ except ImportError:  # pragma: no cover
 
 from src.config import PipelineConfig
 from src.models import ScriptSegment, VideoClip, VideoScript
+from src.studio.cost_sink import record_cost
 
 logger = logging.getLogger(__name__)
 
@@ -71,10 +72,12 @@ class VideoGenerator:
     3. Falls back to gradient background + Ken Burns when API fails
     """
 
-    def __init__(self, config: PipelineConfig) -> None:
+    def __init__(self, config: PipelineConfig, video_id: str | None = None) -> None:
         self.config = config
         if config.fal.api_key and not os.environ.get("FAL_KEY"):
             os.environ["FAL_KEY"] = config.fal.api_key
+        # video_id is optional so stage-level CLI callers still work
+        self.video_id = video_id
 
     async def generate_all_clips(
         self, script: VideoScript, dirs: Dict[str, Path]
@@ -248,6 +251,16 @@ class VideoGenerator:
         )
 
         actual_duration = await self._probe_duration(clip_path)
+
+        # Record FAL image-generation cost to the studio ledger
+        record_cost(
+            self.video_id,
+            stage="video_clip_generation",
+            provider="fal",
+            units=1.0,
+            unit_type="images",
+            cost_usd=COST_PER_IMAGE_USD,
+        )
 
         return VideoClip(
             segment_index=segment.segment_index,

@@ -12,6 +12,7 @@ from PIL import Image
 
 from src.config import ChannelConfig, PipelineConfig
 from src.models import ThumbnailVariant, VideoScript
+from src.studio.cost_sink import record_cost
 
 logger = logging.getLogger(__name__)
 
@@ -44,10 +45,12 @@ class ThumbnailGenerator:
     - Final output as 1280x720 JPEG at quality=95
     """
 
-    def __init__(self, config: PipelineConfig) -> None:
+    def __init__(self, config: PipelineConfig, video_id: str | None = None) -> None:
         self.config = config
         if config.fal.api_key and not os.environ.get("FAL_KEY"):
             os.environ["FAL_KEY"] = config.fal.api_key
+        # video_id is optional so stage-level CLI callers still work
+        self.video_id = video_id
 
     async def generate(
         self,
@@ -134,6 +137,17 @@ class ThumbnailGenerator:
         logger.info("Nano Banana returned URL: %s", image_url)
 
         image_bytes = await self._download_image(image_url)
+
+        # Record FAL Nano Banana Pro image cost to the studio ledger
+        record_cost(
+            self.video_id,
+            stage="thumbnail_generation",
+            provider="fal",
+            units=1.0,
+            unit_type="images",
+            cost_usd=COST_PER_IMAGE_USD,
+        )
+
         return image_bytes
 
     def _build_thumbnail_prompt(

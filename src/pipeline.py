@@ -209,7 +209,7 @@ async def _run_pipeline(
                     sourcer.save_stories(stories, root_dir / "reddit_stories.json")
                     click.echo(f"  Sourced {len(stories)} Reddit stories.")
 
-                    reddit_gen = RedditScriptGenerator(config)
+                    reddit_gen = RedditScriptGenerator(config, video_id=video_id)
                     script = await reddit_gen.generate_reddit_script(stories, channel)
 
                     # Save used post IDs for deduplication
@@ -217,7 +217,7 @@ async def _run_pipeline(
                     RedditSourcer.save_used_post_ids(config.output_dir, channel_name, new_ids)
                 else:
                     # Standard script generation (all other channels)
-                    script_gen = ScriptGenerator(config)
+                    script_gen = ScriptGenerator(config, video_id=video_id)
                     script = await script_gen.generate_script(topic, channel)
 
                 ScriptGenerator(config).save_script(script, root_dir / "script.json")
@@ -266,7 +266,7 @@ async def _run_pipeline(
             save_pipeline_state(state, root_dir)
             recorder.stage_started(video_id, "audio_production")
             try:
-                audio_prod = AudioProducer(config)
+                audio_prod = AudioProducer(config, video_id=video_id)
                 audio = await audio_prod.produce(script, dirs, channel)
                 state.audio = audio
 
@@ -293,7 +293,7 @@ async def _run_pipeline(
             save_pipeline_state(state, root_dir)
             recorder.stage_started(video_id, "video_clip_generation")
             try:
-                video_gen = VideoGenerator(config)
+                video_gen = VideoGenerator(config, video_id=video_id)
                 clips = await video_gen.generate_all_clips(script, dirs)
                 state.video_clips = clips
 
@@ -341,7 +341,7 @@ async def _run_pipeline(
             save_pipeline_state(state, root_dir)
             recorder.stage_started(video_id, "thumbnail_generation")
             try:
-                thumb_gen = ThumbnailGenerator(config)
+                thumb_gen = ThumbnailGenerator(config, video_id=video_id)
                 thumbnails = await thumb_gen.generate(script, dirs, channel)
                 state.thumbnails = thumbnails
 
