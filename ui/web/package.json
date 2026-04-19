@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "typegen": "openapi-typescript openapi.json -o src/lib/api-types.ts"
   },
   "dependencies": {
     "clsx": "^2.1.1",
