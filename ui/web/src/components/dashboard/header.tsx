@@ -31,6 +31,12 @@ export function Header() {
         >
           ledger
         </Link>
+        <Link
+          href="/calendar"
+          className="font-mono text-xs text-paper-muted hover:text-ember uppercase tracking-[0.2em]"
+        >
+          calendar
+        </Link>
         <span className="font-mono text-sm text-paper-muted tabular-nums">
           {weekday} {day} &middot; {time}
         </span>

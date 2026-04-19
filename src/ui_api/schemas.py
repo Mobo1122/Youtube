@@ -100,3 +100,10 @@ class CostSummary(BaseModel):
     rows: list[CostSummaryRow]
     total_usd: float
     by_provider: dict[str, float]
+
+
+class CalendarEntryResp(BaseModel):
+    channel: str
+    scheduled_at: str
+    topic: str
+    status: Optional[str] = None

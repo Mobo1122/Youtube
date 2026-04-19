@@ -10,12 +10,13 @@ from pathlib import Path
 from pathlib import Path as _P
 
 import yaml
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sse_starlette.sse import EventSourceResponse
 
 from src.studio import actions as _studio_actions
+from src.studio import calendar_reader as _calendar_reader
 from src.studio import db
 from src.studio._paths import DB_PATH, LOGS_DIR as _LOGS_DIR, PROJECT_ROOT, ensure_studio_dirs
 from src.studio.repos import ActionRepo, CostRepo, GateRepo, RunRepo, StageRepo
@@ -23,6 +24,7 @@ from src.ui_api.deps import get_conn
 from src.ui_api.schemas import (
     ActionAccepted,
     AwaitingGate,
+    CalendarEntryResp,
     ChannelCard,
     ChannelInfo,
     CostLine,
@@ -419,3 +421,15 @@ def dashboard(conn: sqlite3.Connection = Depends(get_conn)) -> Dashboard:
         ))
 
     return Dashboard(month_rollup=rollup, channels=cards)
+
+
+@app.get("/api/calendar", response_model=list[CalendarEntryResp])
+def get_calendar(
+    from_: str | None = Query(None, alias="from"),
+    to: str | None = None,
+) -> list[dict]:
+    """Read-only calendar view. Returns entries scheduled between two ISO-8601
+    timestamps (inclusive). When neither is provided, returns all entries.
+    """
+    entries = _calendar_reader.entries_between(from_, to)
+    return [e.model_dump() for e in entries]
