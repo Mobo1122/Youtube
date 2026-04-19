@@ -223,3 +223,33 @@ class CostRepo:
             (month,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+# ---- Gates --------------------------------------------------------------
+
+class GateRepo:
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def record(
+        self, video_id: str, gate: str, decision: str,
+        notes: Optional[str], decided_at: int,
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO gate_decisions (video_id, gate, decision, notes, decided_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (video_id, gate, decision, notes, decided_at),
+        )
+
+    def peek_latest(self, video_id: str, gate: str) -> Optional[dict]:
+        row = self._conn.execute(
+            """
+            SELECT decision, notes, decided_at FROM gate_decisions
+            WHERE video_id = ? AND gate = ?
+            ORDER BY decided_at DESC LIMIT 1
+            """,
+            (video_id, gate),
+        ).fetchone()
+        return dict(row) if row else None
