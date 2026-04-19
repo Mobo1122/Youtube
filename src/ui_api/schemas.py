@@ -87,3 +87,16 @@ class ActionAccepted(BaseModel):
 class GateDecisionRequest(BaseModel):
     decision: Literal["approve", "reject", "regenerate"]
     notes: Optional[str] = None
+
+
+class CostSummaryRow(BaseModel):
+    channel: str
+    total_usd: float
+    runs: int
+
+
+class CostSummary(BaseModel):
+    month: str
+    rows: list[CostSummaryRow]
+    total_usd: float
+    by_provider: dict[str, float]

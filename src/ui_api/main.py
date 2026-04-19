@@ -18,7 +18,7 @@ from sse_starlette.sse import EventSourceResponse
 from src.studio import actions as _studio_actions
 from src.studio import db
 from src.studio._paths import DB_PATH, LOGS_DIR as _LOGS_DIR, PROJECT_ROOT, ensure_studio_dirs
-from src.studio.repos import ActionRepo, GateRepo, RunRepo, StageRepo
+from src.studio.repos import ActionRepo, CostRepo, GateRepo, RunRepo, StageRepo
 from src.ui_api.deps import get_conn
 from src.ui_api.schemas import (
     ActionAccepted,
@@ -26,6 +26,8 @@ from src.ui_api.schemas import (
     ChannelCard,
     ChannelInfo,
     CostLine,
+    CostSummary,
+    CostSummaryRow,
     Dashboard,
     GateDecisionRequest,
     MonthRollup,
@@ -330,6 +332,38 @@ def gate_decision(
 def pending_gates(conn: sqlite3.Connection = Depends(get_conn)) -> list[RunSummary]:
     rows = RunRepo(conn).list(status="paused")
     return [_run_to_summary(r) for r in rows if r.gate_blocked_on]
+
+
+@app.get("/api/costs/summary", response_model=CostSummary)
+def costs_summary(
+    month: str | None = None,
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> CostSummary:
+    if month is None:
+        month = datetime.now(timezone.utc).strftime("%Y-%m")
+
+    rows = CostRepo(conn).sum_by_channel_month(month)
+    total = sum(r["total_usd"] or 0 for r in rows)
+
+    # Provider breakdown for the same month
+    provider_rows = conn.execute(
+        """
+        SELECT provider, SUM(cost_usd) AS amt
+        FROM costs
+        WHERE strftime('%Y-%m', occurred_at, 'unixepoch') = ?
+        GROUP BY provider
+        ORDER BY amt DESC
+        """,
+        (month,),
+    ).fetchall()
+    by_provider = {r["provider"]: float(r["amt"] or 0) for r in provider_rows}
+
+    return CostSummary(
+        month=month,
+        rows=[CostSummaryRow(**r) for r in rows],
+        total_usd=total,
+        by_provider=by_provider,
+    )
 
 
 @app.get("/api/dashboard", response_model=Dashboard)
