@@ -6,7 +6,7 @@ config.yaml
 channels/*.yaml
 !channels/example.yaml
 output/
-studio/
+/studio/
 *.egg-info/
 dist/
 build/
