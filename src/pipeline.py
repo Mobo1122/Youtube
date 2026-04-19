@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from pathlib import Path
@@ -47,6 +48,42 @@ STAGES = [
     "thumbnail_generation",
     "youtube_upload",
 ]
+
+
+class PipelineCancelled(Exception):
+    """Raised when a pipeline run is cooperatively cancelled via the action queue."""
+
+
+async def _heartbeat_loop(recorder: StateRecorder, video_id: str, interval_s: int = 10) -> None:
+    """Background task: tick recorder.heartbeat(video_id) every interval_s seconds."""
+    while True:
+        try:
+            recorder.heartbeat(video_id)
+        except Exception:
+            logger.exception("heartbeat write failed")
+        await asyncio.sleep(interval_s)
+
+
+def _check_for_cancel(video_id: str) -> bool:
+    """Return True if a cancel action targeting this video_id is pending.
+
+    Consumes the action file when it matches. Non-matching cancel actions are
+    left in place for other runs to pick up.
+    """
+    from src.studio import actions as actions_module
+    for path in actions_module.list_pending():
+        try:
+            data = actions_module.read_action(path)
+        except Exception:
+            logger.exception(f"failed to read action file {path}")
+            continue
+        if data.get("action_type") != "cancel":
+            continue
+        if data.get("payload", {}).get("video_id") != video_id:
+            continue
+        actions_module.mark_consumed(path, result="cancelled")
+        return True
+    return False
 
 
 def _stage_completed(state: PipelineState, stage_name: str) -> bool:
@@ -101,6 +138,7 @@ async def _run_pipeline(
     ensure_studio_dirs()
     studio_db.migrate(DB_PATH)
     recorder = StateRecorder(DB_PATH)
+    heartbeat_task: asyncio.Task | None = None
     try:
         if recorder.get_run(video_id) is None:
             recorder.run_started(
@@ -110,8 +148,13 @@ async def _run_pipeline(
                 output_dir=str(root_dir),
             )
 
+        # Kick off background heartbeat loop (cancelled in finally).
+        heartbeat_task = asyncio.create_task(_heartbeat_loop(recorder, video_id))
+
         # ---- Stage 1: Script Generation ----
         if not _stage_completed(state, "script_generation"):
+            if _check_for_cancel(video_id):
+                raise PipelineCancelled()
             click.echo("Stage 1/5: Script generation...")
             _mark_stage(state, "script_generation", StageStatus.RUNNING)
             save_pipeline_state(state, root_dir)
@@ -169,6 +212,8 @@ async def _run_pipeline(
 
         # ---- Stage 2: Audio Production ----
         if not _stage_completed(state, "audio_production"):
+            if _check_for_cancel(video_id):
+                raise PipelineCancelled()
             click.echo("Stage 2/5: Audio production...")
             _mark_stage(state, "audio_production", StageStatus.RUNNING)
             save_pipeline_state(state, root_dir)
@@ -194,6 +239,8 @@ async def _run_pipeline(
 
         # ---- Stage 3: Video Clip Generation ----
         if not _stage_completed(state, "video_clip_generation"):
+            if _check_for_cancel(video_id):
+                raise PipelineCancelled()
             click.echo("Stage 3/5: Video clip generation...")
             _mark_stage(state, "video_clip_generation", StageStatus.RUNNING)
             save_pipeline_state(state, root_dir)
@@ -217,6 +264,8 @@ async def _run_pipeline(
 
         # ---- Stage 4: Video Assembly ----
         if not _stage_completed(state, "video_assembly"):
+            if _check_for_cancel(video_id):
+                raise PipelineCancelled()
             click.echo("Stage 4/5: Video assembly...")
             _mark_stage(state, "video_assembly", StageStatus.RUNNING)
             save_pipeline_state(state, root_dir)
@@ -238,6 +287,8 @@ async def _run_pipeline(
 
         # ---- Stage 5: Thumbnail Generation ----
         if not _stage_completed(state, "thumbnail_generation"):
+            if _check_for_cancel(video_id):
+                raise PipelineCancelled()
             click.echo("Stage 5/5: Thumbnail generation...")
             _mark_stage(state, "thumbnail_generation", StageStatus.RUNNING)
             save_pipeline_state(state, root_dir)
@@ -259,6 +310,8 @@ async def _run_pipeline(
 
         # ---- Optional: YouTube Upload ----
         if upload and not _stage_completed(state, "youtube_upload"):
+            if _check_for_cancel(video_id):
+                raise PipelineCancelled()
             click.echo("Uploading to YouTube...")
             _mark_stage(state, "youtube_upload", StageStatus.RUNNING)
             save_pipeline_state(state, root_dir)
@@ -323,7 +376,15 @@ async def _run_pipeline(
             recorder.run_completed(video_id)
 
         return state
+    except PipelineCancelled:
+        recorder.run_cancelled(video_id, reason="cancelled by user")
+        click.echo("Pipeline cancelled.")
+        return state
     finally:
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await asyncio.wait_for(heartbeat_task, timeout=1.0)
         recorder.close()
 
 
