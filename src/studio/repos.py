@@ -153,3 +153,61 @@ class StageRepo:
             "UPDATE stages SET progress = ?, message = ? WHERE video_id = ? AND name = ?",
             (progress, message, video_id, name),
         )
+
+
+# ---- Costs --------------------------------------------------------------
+
+@dataclass
+class CostRecord:
+    video_id: str
+    stage: str
+    provider: str
+    units: float
+    unit_type: str
+    cost_usd: float
+    occurred_at: int
+
+
+class CostRepo:
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def record(self, rec: CostRecord) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO costs (video_id, stage, provider, units, unit_type,
+                                cost_usd, occurred_at)
+            VALUES (:video_id, :stage, :provider, :units, :unit_type,
+                    :cost_usd, :occurred_at)
+            """,
+            asdict(rec),
+        )
+        # keep runs.total_cost_usd in sync
+        self._conn.execute(
+            "UPDATE runs SET total_cost_usd = total_cost_usd + ? WHERE video_id = ?",
+            (rec.cost_usd, rec.video_id),
+        )
+
+    def sum_for_run(self, video_id: str) -> float:
+        row = self._conn.execute(
+            "SELECT COALESCE(SUM(cost_usd), 0.0) FROM costs WHERE video_id = ?",
+            (video_id,),
+        ).fetchone()
+        return float(row[0])
+
+    def sum_by_channel_month(self, month: str) -> list[dict]:
+        """`month` format: 'YYYY-MM'."""
+        rows = self._conn.execute(
+            """
+            SELECT r.channel AS channel,
+                   SUM(c.cost_usd) AS total_usd,
+                   COUNT(DISTINCT c.video_id) AS runs
+            FROM costs c
+            JOIN runs r ON r.video_id = c.video_id
+            WHERE strftime('%Y-%m', c.occurred_at, 'unixepoch') = ?
+            GROUP BY r.channel
+            ORDER BY total_usd DESC
+            """,
+            (month,),
+        ).fetchall()
+        return [dict(r) for r in rows]
