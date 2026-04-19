@@ -46,3 +46,24 @@ def test_update_progress(conn_with_run):
     stages = repo.list("vid")
     assert stages[0].progress == 0.42
     assert stages[0].message == "chunk 12/27"
+
+
+def test_upsert_preserves_started_at_on_transition(conn_with_run):
+    """running -> completed must not wipe started_at (COALESCE pattern)."""
+    repo = StageRepo(conn_with_run)
+    repo.upsert(StageRecord(video_id="vid", name="script_generation",
+                            status="running", started_at=100))
+    repo.upsert(StageRecord(video_id="vid", name="script_generation",
+                            status="completed", progress=1.0, finished_at=200))
+    stages = repo.list("vid")
+    assert stages[0].started_at == 100  # preserved
+    assert stages[0].finished_at == 200
+    assert stages[0].status == "completed"
+
+
+def test_fk_cascade_deletes_stages(conn_with_run):
+    """Deleting a run should cascade to its stages."""
+    repo = StageRepo(conn_with_run)
+    repo.upsert(StageRecord(video_id="vid", name="script_generation", status="running"))
+    conn_with_run.execute("DELETE FROM runs WHERE video_id = 'vid'")
+    assert repo.list("vid") == []

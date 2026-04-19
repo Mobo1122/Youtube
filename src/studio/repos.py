@@ -1,9 +1,13 @@
 """Repository classes wrapping SQL for the studio state DB."""
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import asdict, dataclass, field
 from typing import Optional
+
+
+_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 
 
 # ---- Runs ---------------------------------------------------------------
@@ -173,20 +177,26 @@ class CostRepo:
         self._conn = conn
 
     def record(self, rec: CostRecord) -> None:
-        self._conn.execute(
-            """
-            INSERT INTO costs (video_id, stage, provider, units, unit_type,
-                                cost_usd, occurred_at)
-            VALUES (:video_id, :stage, :provider, :units, :unit_type,
-                    :cost_usd, :occurred_at)
-            """,
-            asdict(rec),
-        )
-        # keep runs.total_cost_usd in sync
-        self._conn.execute(
-            "UPDATE runs SET total_cost_usd = total_cost_usd + ? WHERE video_id = ?",
-            (rec.cost_usd, rec.video_id),
-        )
+        self._conn.execute("BEGIN")
+        try:
+            self._conn.execute(
+                """
+                INSERT INTO costs (video_id, stage, provider, units, unit_type,
+                                    cost_usd, occurred_at)
+                VALUES (:video_id, :stage, :provider, :units, :unit_type,
+                        :cost_usd, :occurred_at)
+                """,
+                asdict(rec),
+            )
+            # keep runs.total_cost_usd in sync
+            self._conn.execute(
+                "UPDATE runs SET total_cost_usd = total_cost_usd + ? WHERE video_id = ?",
+                (rec.cost_usd, rec.video_id),
+            )
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
 
     def sum_for_run(self, video_id: str) -> float:
         row = self._conn.execute(
@@ -197,6 +207,8 @@ class CostRepo:
 
     def sum_by_channel_month(self, month: str) -> list[dict]:
         """`month` format: 'YYYY-MM'."""
+        if not _MONTH_RE.match(month):
+            raise ValueError(f"month must be 'YYYY-MM', got {month!r}")
         rows = self._conn.execute(
             """
             SELECT r.channel AS channel,
