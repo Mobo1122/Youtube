@@ -41,8 +41,25 @@ def _discover_migrations(migrations_dir: Path) -> list[tuple[int, Path]]:
     return out
 
 
+def _execute_migration(conn: sqlite3.Connection, sql: str) -> None:
+    """Execute each SQL statement individually so they share a transaction.
+
+    sqlite3.Connection.executescript() issues an implicit COMMIT before running,
+    which would break atomicity. Splitting on ';' is safe for our migrations
+    (no BEGIN/COMMIT in SQL files, no semicolons inside string literals).
+    """
+    for stmt in (s.strip() for s in sql.split(";")):
+        if stmt:
+            conn.execute(stmt)
+
+
 def migrate(db_path: Path, migrations_dir: Path | None = None) -> list[int]:
-    """Apply any pending migrations. Returns the list of newly-applied versions."""
+    """Apply any pending migrations. Returns the list of newly-applied versions.
+
+    Each migration runs inside an explicit BEGIN/COMMIT so that partial failures
+    (e.g., a CREATE TABLE succeeding but a follow-up CREATE INDEX failing) roll
+    back completely and don't leave the schema in an inconsistent state.
+    """
     migrations_dir = migrations_dir or MIGRATIONS_DIR
     conn = connect(db_path)
     try:
@@ -52,11 +69,17 @@ def migrate(db_path: Path, migrations_dir: Path | None = None) -> list[int]:
             if version in applied:
                 continue
             sql = path.read_text()
-            conn.executescript(sql)
-            conn.execute(
-                "INSERT INTO schema_version (version, applied_at) VALUES (?, ?)",
-                (version, int(time.time())),
-            )
+            conn.execute("BEGIN")
+            try:
+                _execute_migration(conn, sql)
+                conn.execute(
+                    "INSERT INTO schema_version (version, applied_at) VALUES (?, ?)",
+                    (version, int(time.time())),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
             newly_applied.append(version)
         return newly_applied
     finally:
