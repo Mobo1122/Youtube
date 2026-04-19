@@ -296,3 +296,48 @@ class ActionRepo:
             """,
             (consumed_at, result, error, action_id),
         )
+
+
+# ---- YouTube metrics ----------------------------------------------------
+
+@dataclass
+class YtDaily:
+    youtube_video_id: str
+    date: str
+    views: Optional[int] = None
+    watch_time_min: Optional[float] = None
+    avg_view_duration: Optional[float] = None
+    impressions: Optional[int] = None
+    ctr: Optional[float] = None
+    subs_gained: Optional[int] = None
+
+
+class YoutubeMetricsRepo:
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+
+    def upsert(self, rec: YtDaily) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO yt_metrics_daily
+                (youtube_video_id, date, views, watch_time_min,
+                 avg_view_duration, impressions, ctr, subs_gained)
+            VALUES (:youtube_video_id, :date, :views, :watch_time_min,
+                    :avg_view_duration, :impressions, :ctr, :subs_gained)
+            ON CONFLICT(youtube_video_id, date) DO UPDATE SET
+                views = excluded.views,
+                watch_time_min = excluded.watch_time_min,
+                avg_view_duration = excluded.avg_view_duration,
+                impressions = excluded.impressions,
+                ctr = excluded.ctr,
+                subs_gained = excluded.subs_gained
+            """,
+            asdict(rec),
+        )
+
+    def for_video(self, youtube_video_id: str) -> list[YtDaily]:
+        rows = self._conn.execute(
+            "SELECT * FROM yt_metrics_daily WHERE youtube_video_id = ? ORDER BY date",
+            (youtube_video_id,),
+        ).fetchall()
+        return [YtDaily(**dict(r)) for r in rows]
