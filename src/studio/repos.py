@@ -325,12 +325,12 @@ class YoutubeMetricsRepo:
             VALUES (:youtube_video_id, :date, :views, :watch_time_min,
                     :avg_view_duration, :impressions, :ctr, :subs_gained)
             ON CONFLICT(youtube_video_id, date) DO UPDATE SET
-                views = excluded.views,
-                watch_time_min = excluded.watch_time_min,
-                avg_view_duration = excluded.avg_view_duration,
-                impressions = excluded.impressions,
-                ctr = excluded.ctr,
-                subs_gained = excluded.subs_gained
+                views             = COALESCE(excluded.views, yt_metrics_daily.views),
+                watch_time_min    = COALESCE(excluded.watch_time_min, yt_metrics_daily.watch_time_min),
+                avg_view_duration = COALESCE(excluded.avg_view_duration, yt_metrics_daily.avg_view_duration),
+                impressions       = COALESCE(excluded.impressions, yt_metrics_daily.impressions),
+                ctr               = COALESCE(excluded.ctr, yt_metrics_daily.ctr),
+                subs_gained       = COALESCE(excluded.subs_gained, yt_metrics_daily.subs_gained)
             """,
             asdict(rec),
         )

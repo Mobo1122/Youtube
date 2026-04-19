@@ -35,3 +35,11 @@ def test_peek_scoped_by_gate(conn):
     repo = GateRepo(conn)
     repo.record("v", "thumbnail_approval", "approve", notes=None, decided_at=100)
     assert repo.peek_latest("v", "script_approval") is None
+
+
+def test_fk_cascade_deletes_gate_decisions(conn):
+    """Deleting a run should cascade to its gate_decisions."""
+    repo = GateRepo(conn)
+    repo.record("v", "script_approval", "approve", notes=None, decided_at=100)
+    conn.execute("DELETE FROM runs WHERE video_id = 'v'")
+    assert repo.peek_latest("v", "script_approval") is None
