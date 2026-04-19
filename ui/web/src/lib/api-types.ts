@@ -247,6 +247,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/metrics/youtube": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Youtube Metrics
+         * @description Per-video rollup across all tracked days. Sorted by total views desc.
+         */
+        get: operations["youtube_metrics_api_metrics_youtube_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -457,6 +477,25 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** VideoMetricsRow */
+        VideoMetricsRow: {
+            /** Youtube Video Id */
+            youtube_video_id: string;
+            /** Channel */
+            channel: string;
+            /** Topic */
+            topic: string;
+            /** Video Id */
+            video_id: string;
+            /** Total Views */
+            total_views: number;
+            /** Total Watch Time Min */
+            total_watch_time_min: number;
+            /** Avg Ctr */
+            avg_ctr?: number | null;
+            /** Days Tracked */
+            days_tracked: number;
         };
     };
     responses: never;
@@ -890,6 +929,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CalendarEntryResp"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    youtube_metrics_api_metrics_youtube_get: {
+        parameters: {
+            query?: {
+                channel?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoMetricsRow"][];
                 };
             };
             /** @description Validation Error */

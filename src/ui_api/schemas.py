@@ -107,3 +107,14 @@ class CalendarEntryResp(BaseModel):
     scheduled_at: str
     topic: str
     status: Optional[str] = None
+
+
+class VideoMetricsRow(BaseModel):
+    youtube_video_id: str
+    channel: str
+    topic: str
+    video_id: str
+    total_views: int
+    total_watch_time_min: float
+    avg_ctr: Optional[float] = None
+    days_tracked: int

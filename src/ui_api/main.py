@@ -37,6 +37,7 @@ from src.ui_api.schemas import (
     RunSummary,
     StageInfo,
     TriggerRunRequest,
+    VideoMetricsRow,
 )
 
 CHANNELS_DIR: Path = PROJECT_ROOT / "channels"
@@ -433,3 +434,33 @@ def get_calendar(
     """
     entries = _calendar_reader.entries_between(from_, to)
     return [e.model_dump() for e in entries]
+
+
+@app.get("/api/metrics/youtube", response_model=list[VideoMetricsRow])
+def youtube_metrics(
+    channel: str | None = None,
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> list[VideoMetricsRow]:
+    """Per-video rollup across all tracked days. Sorted by total views desc."""
+    params: list = []
+    sql = """
+        SELECT
+            r.youtube_video_id       AS youtube_video_id,
+            r.channel                AS channel,
+            r.topic                  AS topic,
+            r.video_id               AS video_id,
+            COALESCE(SUM(m.views), 0)          AS total_views,
+            COALESCE(SUM(m.watch_time_min), 0) AS total_watch_time_min,
+            AVG(m.ctr)                         AS avg_ctr,
+            COUNT(m.date)                      AS days_tracked
+        FROM runs r
+        LEFT JOIN yt_metrics_daily m ON m.youtube_video_id = r.youtube_video_id
+        WHERE r.youtube_video_id IS NOT NULL
+    """
+    if channel:
+        sql += " AND r.channel = ?"
+        params.append(channel)
+    sql += " GROUP BY r.youtube_video_id ORDER BY total_views DESC"
+
+    rows = conn.execute(sql, params).fetchall()
+    return [VideoMetricsRow(**dict(r)) for r in rows]

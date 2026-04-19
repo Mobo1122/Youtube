@@ -37,6 +37,12 @@ export function Header() {
         >
           calendar
         </Link>
+        <Link
+          href="/metrics"
+          className="font-mono text-xs text-paper-muted hover:text-ember uppercase tracking-[0.2em]"
+        >
+          metrics
+        </Link>
         <span className="font-mono text-sm text-paper-muted tabular-nums">
           {weekday} {day} &middot; {time}
         </span>
