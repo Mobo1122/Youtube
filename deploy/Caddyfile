@@ -1,0 +1,23 @@
+# Midnight Control reverse proxy.
+#
+# Binds to the tailnet IP only — unreachable from the public internet.
+# TLS cert auto-fetched from Tailscale (no Let's Encrypt needed).
+#
+# Replace {TAILNET_HOST} with your actual tailnet hostname, e.g.
+#   midnight.taildeadbeef.ts.net
+# Find it via:  tailscale cert --help  (or `tailscale status`)
+
+{$TAILNET_HOST:midnight.tailnet.ts.net} {
+	tls {
+		get_certificate tailscale
+	}
+
+	# Next.js frontend: everything that isn't /api/*
+	@api path /api/*
+	reverse_proxy @api yt-ui-api:8000 {
+		# Preserve SSE streaming — disable buffering.
+		flush_interval -1
+	}
+
+	reverse_proxy yt-ui-web:3000
+}
