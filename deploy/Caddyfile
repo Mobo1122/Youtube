@@ -1,23 +1,18 @@
-# Midnight Control reverse proxy.
+# Midnight Control reverse proxy — public subdomain.
 #
-# Binds to the tailnet IP only — unreachable from the public internet.
-# TLS cert auto-fetched from Tailscale (no Let's Encrypt needed).
-#
-# Replace {TAILNET_HOST} with your actual tailnet hostname, e.g.
-#   midnight.taildeadbeef.ts.net
-# Find it via:  tailscale cert --help  (or `tailscale status`)
+# Caddy auto-fetches a Let's Encrypt cert via HTTP-01 challenge.
+# DNS A record `youtube.moboabayomi.com` must point to this droplet's IP.
+# Basic auth gates the entire dashboard.
 
-{$TAILNET_HOST:midnight.tailnet.ts.net} {
-	tls {
-		get_certificate tailscale
+youtube.moboabayomi.com {
+	encode zstd gzip
+
+	basic_auth {
+		mobo $2a$14$X5aXVUS4m6Ut2ExlQ2zEQOonmMAQ3LfEZvnXjzPFf16YP/DXquGKm
 	}
 
-	# Next.js frontend: everything that isn't /api/*
-	@api path /api/*
-	reverse_proxy @api yt-ui-api:8000 {
-		# Preserve SSE streaming — disable buffering.
+	reverse_proxy yt-ui-web:3000 {
+		# Preserve SSE streaming — disable response buffering.
 		flush_interval -1
 	}
-
-	reverse_proxy yt-ui-web:3000
 }
