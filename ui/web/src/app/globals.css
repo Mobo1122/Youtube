@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+@theme {
+  /* Palette — warm-dark Midnight Control */
+  --color-ink: #0a0908;
+  --color-ink-raised: #141210;
+  --color-rule: #2a241d;
+  --color-paper: #ede4d1;
+  --color-paper-muted: #8a8070;
+  --color-ember: #d97b2a;
+  --color-ember-dim: #7a4418;
+  --color-crimson: #a02c3a;
+  --color-moss: #5c6e52;
+
+  /* Typography — maps CSS vars set by next/font */
+  --font-display: var(--font-display);
+  --font-body: var(--font-body);
+  --font-mono: var(--font-mono);
+
+  /* Radius — square design. Only sm (2px) allowed on inputs. */
+  --radius-sm: 2px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
+  --radius-2xl: 0px;
+  --radius-3xl: 0px;
+}
+
+@layer base {
+  html, body {
+    background: var(--color-ink);
+    color: var(--color-paper);
+  }
+
+  h1, h2, h3 {
+    font-family: var(--font-display);
+    font-variation-settings: "SOFT" 30, "WONK" 1, "opsz" 60;
+    font-weight: 400;
+    letter-spacing: -0.01em;
+  }
+
+  code, time, .mono {
+    font-family: var(--font-mono);
+    font-feature-settings: normal;
+  }
+
+  .ember-pulse {
+    box-shadow: 0 0 0 0 rgba(217, 123, 42, 0.6);
+    animation: ember 3s ease-in-out infinite;
+  }
+
+  @keyframes ember {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(217, 123, 42, 0.6); }
+    50%      { box-shadow: 0 0 0 6px rgba(217, 123, 42, 0); }
+  }
+
+  .hairline-t { border-top: 1px solid var(--color-rule); }
+  .hairline-b { border-bottom: 1px solid var(--color-rule); }
+  .hairline   { border: 1px solid var(--color-rule); }
+}

@@ -9,6 +9,24 @@ from src.config import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _auto_approve_pipeline_gates(monkeypatch):
+    """Auto-approve pipeline gates in all tests by default.
+
+    Gate tests explicitly override this by re-patching
+    `src.pipeline._wait_for_gate_decision` inside their `with patch(...)` block.
+    """
+    try:
+        import src.pipeline as _pipeline
+
+        monkeypatch.setattr(
+            _pipeline, "_wait_for_gate_decision", lambda *a, **kw: "approve"
+        )
+    except Exception:
+        # If pipeline fails to import (missing optional deps), just skip.
+        pass
+
+
 @pytest.fixture
 def base_config():
     return PipelineConfig(

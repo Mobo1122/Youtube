@@ -5,7 +5,7 @@ __pycache__/
 config.yaml
 channels/*.yaml
 output/
-studio/
+/studio/
 *.egg-info/
 dist/
 build/
@@ -21,3 +21,8 @@ script.json
 test_live_*.py
 
 assets/music/**/*.mp3
+
+# Next.js (ui/web)
+ui/web/node_modules/
+ui/web/.next/
+ui/web/out/

@@ -13,16 +13,26 @@ from openai import AsyncOpenAI
 
 from src.config import ChannelConfig, PipelineConfig
 from src.models import AudioAssets, ScriptSegment, VideoScript
+from src.studio.cost_sink import record_cost
 
 logger = logging.getLogger(__name__)
+
+# Approximate TTS rates (USD per character).
+# ElevenLabs: ~$30 per 1M chars on standard plans.
+# OpenAI tts-1-hd: $30 per 1M chars; tts-1: $15 per 1M chars.
+_ELEVENLABS_USD_PER_CHAR = 30.0 / 1_000_000
+_OPENAI_TTS_HD_USD_PER_CHAR = 30.0 / 1_000_000
+_OPENAI_TTS_SD_USD_PER_CHAR = 15.0 / 1_000_000
 
 
 class AudioProducer:
     """Produces all audio assets for a video: narration, music, SFX, and subtitles."""
 
-    def __init__(self, config: PipelineConfig) -> None:
+    def __init__(self, config: PipelineConfig, video_id: str | None = None) -> None:
         self.config = config
         self.client = AsyncElevenLabs(api_key=config.elevenlabs.api_key)
+        # video_id is optional so stage-level CLI callers still work
+        self.video_id = video_id
         self._use_openai = bool(config.openai.api_key)
         self.openai_client: Optional[AsyncOpenAI] = None
         if self._use_openai:
@@ -135,6 +145,27 @@ class AudioProducer:
                 )
             segment_path.write_bytes(audio_bytes)
             segment_paths.append(segment_path)
+
+            # Record TTS cost (chars × rate) to the studio ledger
+            char_count = len(segment.narration_text)
+            if self._use_openai:
+                rate = (
+                    _OPENAI_TTS_HD_USD_PER_CHAR
+                    if "hd" in self.config.openai.model.lower()
+                    else _OPENAI_TTS_SD_USD_PER_CHAR
+                )
+                provider = "openai"
+            else:
+                rate = _ELEVENLABS_USD_PER_CHAR
+                provider = "elevenlabs"
+            record_cost(
+                self.video_id,
+                stage="audio_production",
+                provider=provider,
+                units=float(char_count),
+                unit_type="chars",
+                cost_usd=char_count * rate,
+            )
 
             logger.info(
                 "Segment %d saved to %s (%d bytes)",

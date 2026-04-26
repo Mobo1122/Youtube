@@ -19,9 +19,11 @@ class RedditScriptGenerator:
     while preserving the original story text faithfully.
     """
 
-    def __init__(self, config: PipelineConfig) -> None:
+    def __init__(self, config: PipelineConfig, video_id: str | None = None) -> None:
         self.config = config
-        self._script_gen = ScriptGenerator(config)
+        self.video_id = video_id
+        # Delegate Claude calls through ScriptGenerator so costs flow to the ledger
+        self._script_gen = ScriptGenerator(config, video_id=video_id)
 
     async def generate_reddit_script(
         self,

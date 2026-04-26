@@ -22,6 +22,11 @@ logger = logging.getLogger(__name__)
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube",
+    # Read-only analytics scope for the YouTube Analytics fetcher. Adding
+    # this scope here means new OAuth flows will request it; existing tokens
+    # on disk remain valid for uploads but must be re-authorized once to
+    # grant analytics access (see scripts/fetch_yt_metrics.py).
+    "https://www.googleapis.com/auth/yt-analytics.readonly",
 ]
 
 # Chunk size for resumable uploads (10 MB)

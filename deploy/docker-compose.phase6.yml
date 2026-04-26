@@ -1,0 +1,77 @@
+# Phase 6 service additions for docker-compose.yml.
+# Merge these into the existing compose file on main (where `yt-studio` already lives).
+#
+# Intent: the yt-studio container stays as-is for cron-driven pipeline work.
+# yt-ui-api and yt-ui-web are the new HTTP services. Caddy terminates TLS
+# against the Tailscale IP.
+
+services:
+  yt-studio:
+    # (Existing service — no structural change, but entrypoint now also runs
+    # the action_watcher daemon alongside cron. Update your entrypoint.sh to
+    # exec deploy/entrypoint-watcher.sh.)
+    # Also add a shared volume mount for studio/ so the API can read/write it.
+    volumes:
+      - ./output:/app/output
+      - ./studio:/app/studio
+      - ./channels:/app/channels
+      - ./tokens:/app/tokens
+      - ./config.yaml:/app/config.yaml:ro
+      - ./client_secret.json:/app/client_secret.json:ro
+
+  yt-ui-api:
+    build:
+      context: .
+      dockerfile: ui/api/Dockerfile
+    container_name: yt-ui-api
+    env_file: .env
+    volumes:
+      - ./output:/app/output:ro     # read-only: artifacts
+      - ./studio:/app/studio         # read-write: actions, state.db, logs
+      - ./channels:/app/channels:ro  # read-only: channel yaml
+    expose:
+      - "8000"
+    restart: unless-stopped
+    depends_on:
+      - yt-studio
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  yt-ui-web:
+    build:
+      context: .
+      dockerfile: ui/web/Dockerfile
+    container_name: yt-ui-web
+    environment:
+      NEXT_PUBLIC_API_URL: http://yt-ui-api:8000
+      NODE_ENV: production
+    expose:
+      - "3000"
+    restart: unless-stopped
+    depends_on:
+      - yt-ui-api
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: yt-caddy
+    network_mode: host
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    depends_on:
+      - yt-ui-web
+      - yt-ui-api
+
+volumes:
+  caddy_data:
+  caddy_config:
