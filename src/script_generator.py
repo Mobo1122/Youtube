@@ -155,7 +155,7 @@ Write in a style that gradually becomes more soothing and repetitive as the stor
 
 Respond with ONLY valid JSON (no markdown fences):
 {{
-  "title": "Compelling YouTube title for a sleep story — do NOT include a specific duration or runtime",
+  "title": "YouTube title in sleep-channel engagement style. STRONGLY prefer leading with 'Fall Asleep to...' (or close variants: 'Fall Asleep Fast to...', 'Drift Off to...', 'Sleep Tonight to...'). The story topic follows the lead phrase. Keep under ~85 chars. Do NOT include a specific duration or runtime.",
   "description": "YouTube description with sleep/relaxation keywords — do NOT mention a specific duration or runtime",
   "tags": ["sleep story", "bedtime", "relaxation", ...],
   "thumbnail_concept": "Calming thumbnail description",
@@ -270,7 +270,7 @@ REQUIREMENTS:
 
 Respond with ONLY valid JSON in this exact format (no markdown fences, no extra text):
 {{
-  "title": "Compelling YouTube title",
+  "title": "YouTube title in sleep-channel engagement style. STRONGLY prefer leading with 'Fall Asleep to...' (or 'Fall Asleep Fast to...', 'Drift Off to...', 'Sleep Tonight to...'). Topic follows the lead phrase. Keep under ~85 chars.",
   "description": "YouTube video description with keywords",
   "tags": ["tag1", "tag2", "tag3"],
   "script_segments": [

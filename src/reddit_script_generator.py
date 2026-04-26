@@ -147,7 +147,7 @@ Your job:
 
 Respond with ONLY valid JSON (no markdown fences):
 {{
-  "title": "Compelling YouTube title for this Reddit story compilation — do NOT include a specific duration or runtime",
+  "title": "YouTube title in sleep-channel engagement style. STRONGLY prefer leading with 'Fall Asleep to...' (or 'Fall Asleep Fast to...', 'Drift Off to...', 'Sleep Tonight to...'). Examples: 'Fall Asleep to Hauntingly Calm Reddit Stories', 'Drift Off to Real AITA Tales'. Keep under ~85 chars. Do NOT include a specific duration or runtime.",
   "description": "YouTube description with sleep/relaxation keywords. Mention it contains real Reddit stories. Do NOT mention a specific duration or runtime.",
   "tags": ["reddit stories", "sleep story", "AITA", "relaxation", ...],
   "thumbnail_concept": "Calming thumbnail description with Reddit/story theme",
