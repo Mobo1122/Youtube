@@ -30,8 +30,9 @@ services:
       - ./output:/app/output:ro     # read-only: artifacts
       - ./studio:/app/studio         # read-write: actions, state.db, logs
       - ./channels:/app/channels:ro  # read-only: channel yaml
-    expose:
-      - "8000"
+    # Bind to loopback only — Tailscale serve fronts this on the tailnet.
+    ports:
+      - "127.0.0.1:8000:8000"
     restart: unless-stopped
     depends_on:
       - studio
@@ -47,10 +48,14 @@ services:
       dockerfile: ui/web/Dockerfile
     container_name: yt-ui-web
     environment:
-      NEXT_PUBLIC_API_URL: http://yt-ui-api:8000
+      # Browser-side: same-origin (empty base) — Tailscale fronts both
+      # the Next.js app and /api/* on the same hostname.
+      NEXT_PUBLIC_API_URL: ""
+      # Server-side (SSR/RSC inside the container): reach API on Docker network.
+      INTERNAL_API_URL: "http://yt-ui-api:8000"
       NODE_ENV: production
-    expose:
-      - "3000"
+    ports:
+      - "127.0.0.1:3000:3000"
     restart: unless-stopped
     depends_on:
       - yt-ui-api
@@ -59,21 +64,3 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-
-  caddy:
-    image: caddy:2-alpine
-    container_name: yt-caddy
-    network_mode: host
-    env_file: .env
-    volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    restart: unless-stopped
-    depends_on:
-      - yt-ui-web
-      - yt-ui-api
-
-volumes:
-  caddy_data:
-  caddy_config:

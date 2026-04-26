@@ -1,7 +1,14 @@
 import createClient from "openapi-fetch";
 import type { paths, components } from "./api-types";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+// Server-side renders run inside the Docker network and reach the API
+// via the internal hostname. Client-side code runs in the user's browser
+// behind Tailscale, where the API is same-origin (Tailscale serves /api/*
+// from yt-ui-api on the same hostname as the page).
+const isServer = typeof window === "undefined";
+const API_BASE = isServer
+  ? (process.env.INTERNAL_API_URL || "http://localhost:8000")
+  : (process.env.NEXT_PUBLIC_API_URL ?? "");
 
 export const api = createClient<paths>({ baseUrl: API_BASE });
 
