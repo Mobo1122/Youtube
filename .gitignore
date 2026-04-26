@@ -4,8 +4,8 @@ __pycache__/
 .env
 config.yaml
 channels/*.yaml
-!channels/example.yaml
 output/
+studio/
 *.egg-info/
 dist/
 build/
@@ -13,3 +13,11 @@ client_secret*.json
 token*.json
 .venv/
 .pytest_cache/
+.DS_Store
+=*
+.claude/
+com.youtube.studio.plist
+script.json
+test_live_*.py
+
+assets/music/**/*.mp3

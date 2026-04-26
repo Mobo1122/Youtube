@@ -107,20 +107,27 @@ class VideoGenerator:
             )
             if clip_path.exists() and clip_path.stat().st_size > 0:
                 actual_duration = await self._probe_duration(clip_path)
-                logger.info(
-                    "Clip %d already exists, skipping generation (%.1fs, %d bytes)",
-                    segment.segment_index,
-                    actual_duration,
-                    clip_path.stat().st_size,
-                )
-                clips.append(VideoClip(
-                    segment_index=segment.segment_index,
-                    clip_path=clip_path,
-                    duration_seconds=actual_duration,
-                    is_fallback=False,
-                    cost_usd=0.0,
-                ))
-                continue
+                if actual_duration is None:
+                    logger.warning(
+                        "Clip %d exists but is corrupt (ffprobe failed), deleting and regenerating",
+                        segment.segment_index,
+                    )
+                    clip_path.unlink()
+                else:
+                    logger.info(
+                        "Clip %d already exists, skipping generation (%.1fs, %d bytes)",
+                        segment.segment_index,
+                        actual_duration,
+                        clip_path.stat().st_size,
+                    )
+                    clips.append(VideoClip(
+                        segment_index=segment.segment_index,
+                        clip_path=clip_path,
+                        duration_seconds=actual_duration,
+                        is_fallback=False,
+                        cost_usd=0.0,
+                    ))
+                    continue
 
             logger.info(
                 "Generating clip for segment %d: %s",
@@ -447,14 +454,14 @@ class VideoGenerator:
             "Download complete: %s (%d bytes)", dest, dest.stat().st_size
         )
 
-    async def _probe_duration(self, path: Path) -> float:
+    async def _probe_duration(self, path: Path) -> float | None:
         """Probe the actual duration of a video file using ffprobe.
 
         Args:
             path: Path to the video file.
 
         Returns:
-            Duration in seconds, or 5.0 as a fallback if probing fails.
+            Duration in seconds, or None if the file is corrupt/unreadable.
         """
         cmd = [
             "ffprobe", "-v", "quiet",
@@ -469,12 +476,15 @@ class VideoGenerator:
                 stderr=asyncio.subprocess.PIPE,
             )
             stdout, _ = await process.communicate()
+            if process.returncode != 0:
+                logger.warning("ffprobe returned %d for %s", process.returncode, path)
+                return None
             duration = float(stdout.decode().strip())
             logger.info("Probed duration for %s: %.2fs", path.name, duration)
             return duration
         except (ValueError, OSError) as exc:
-            logger.warning("Failed to probe %s, using fallback: %s", path, exc)
-            return 5.0
+            logger.warning("Failed to probe %s: %s", path, exc)
+            return None
 
     def _backoff_delay(self, attempt: int) -> float:
         """Calculate exponential backoff delay for a retry attempt.

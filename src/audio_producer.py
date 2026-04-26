@@ -3,10 +3,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import random
+import re
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from elevenlabs.client import AsyncElevenLabs
+from openai import AsyncOpenAI
 
 from src.config import ChannelConfig, PipelineConfig
 from src.models import AudioAssets, ScriptSegment, VideoScript
@@ -20,6 +23,13 @@ class AudioProducer:
     def __init__(self, config: PipelineConfig) -> None:
         self.config = config
         self.client = AsyncElevenLabs(api_key=config.elevenlabs.api_key)
+        self._use_openai = bool(config.openai.api_key)
+        self.openai_client: Optional[AsyncOpenAI] = None
+        if self._use_openai:
+            self.openai_client = AsyncOpenAI(api_key=config.openai.api_key)
+            logger.info("OpenAI TTS enabled (model=%s)", config.openai.model)
+        else:
+            logger.info("OpenAI TTS not configured; using ElevenLabs for TTS")
 
     async def produce(
         self, script: VideoScript, dirs: Dict[str, Path], channel: ChannelConfig
@@ -35,10 +45,11 @@ class AudioProducer:
             AudioAssets with paths to all produced audio files.
         """
         voice_id = channel.voice_id or self.config.elevenlabs.default_voice_id
+        openai_voice = channel.openai_voice or self.config.openai.default_voice
 
         # Run narration, music, and SFX production concurrently
         narration_segments, music_path, sfx_paths = await asyncio.gather(
-            self._produce_narration(script, dirs, voice_id),
+            self._produce_narration(script, dirs, voice_id, openai_voice),
             self._produce_music(script, dirs, channel),
             self._produce_sfx(script, dirs, channel),
         )
@@ -76,14 +87,16 @@ class AudioProducer:
         )
 
     async def _produce_narration(
-        self, script: VideoScript, dirs: Dict[str, Path], voice_id: str
+        self, script: VideoScript, dirs: Dict[str, Path],
+        voice_id: str, openai_voice: str = "alloy",
     ) -> List[Path]:
         """Generate TTS audio for each script segment.
 
         Args:
             script: The video script.
             dirs: Must include "audio_segments" key.
-            voice_id: ElevenLabs voice ID for TTS.
+            voice_id: ElevenLabs voice ID for TTS (used when OpenAI is not configured).
+            openai_voice: OpenAI voice name (used when OpenAI is configured).
 
         Returns:
             List of paths to individual narration segment MP3 files.
@@ -112,9 +125,14 @@ class AudioProducer:
                 len(segment.narration_text),
             )
 
-            audio_bytes = await self._tts_segment(
-                segment.narration_text, voice_id
-            )
+            if self._use_openai:
+                audio_bytes = await self._tts_openai(
+                    segment.narration_text, openai_voice
+                )
+            else:
+                audio_bytes = await self._tts_segment(
+                    segment.narration_text, voice_id
+                )
             segment_path.write_bytes(audio_bytes)
             segment_paths.append(segment_path)
 
@@ -150,21 +168,109 @@ class AudioProducer:
 
         return b"".join(chunks)
 
+    async def _tts_openai(self, text: str, voice: str) -> bytes:
+        """Convert text to speech using OpenAI TTS API.
+
+        Handles texts longer than the API character limit by splitting
+        at sentence boundaries and concatenating the resulting audio.
+
+        Args:
+            text: The narration text to convert.
+            voice: OpenAI voice name (alloy, echo, fable, onyx, nova, shimmer, sage).
+
+        Returns:
+            Raw audio bytes (MP3).
+        """
+        max_chars = self.config.openai.max_chunk_chars
+        if len(text) <= max_chars:
+            return await self._tts_openai_single(text, voice)
+
+        # Split into chunks at sentence boundaries
+        chunks = self._split_text_into_chunks(text, max_chars)
+        logger.info(
+            "Text exceeds %d chars (%d chars total), split into %d chunks",
+            max_chars, len(text), len(chunks),
+        )
+
+        audio_parts: List[bytes] = []
+        for i, chunk in enumerate(chunks):
+            logger.debug("OpenAI TTS chunk %d/%d (%d chars)", i + 1, len(chunks), len(chunk))
+            part = await self._tts_openai_single(chunk, voice)
+            audio_parts.append(part)
+
+        return b"".join(audio_parts)
+
+    async def _tts_openai_single(self, text: str, voice: str) -> bytes:
+        """Make a single OpenAI TTS API call.
+
+        Args:
+            text: Text to convert (should be <= max_chunk_chars).
+            voice: OpenAI voice name.
+
+        Returns:
+            Raw MP3 audio bytes.
+        """
+        assert self.openai_client is not None
+        response = await self.openai_client.audio.speech.create(
+            model=self.config.openai.model,
+            voice=voice,
+            input=text,
+            response_format="mp3",
+        )
+        return response.read()
+
+    @staticmethod
+    def _split_text_into_chunks(text: str, max_chars: int) -> List[str]:
+        """Split text into chunks at sentence boundaries, each <= max_chars.
+
+        Splits on sentence-ending punctuation (.!?) followed by whitespace.
+        If a single sentence exceeds max_chars, it is included as-is.
+
+        Args:
+            text: Full narration text.
+            max_chars: Maximum characters per chunk.
+
+        Returns:
+            List of text chunks.
+        """
+        sentences = re.split(r'(?<=[.!?])\s+', text)
+
+        chunks: List[str] = []
+        current_chunk = ""
+
+        for sentence in sentences:
+            candidate = f"{current_chunk} {sentence}".strip() if current_chunk else sentence
+            if len(candidate) <= max_chars:
+                current_chunk = candidate
+            else:
+                if current_chunk:
+                    chunks.append(current_chunk)
+                current_chunk = sentence
+
+        if current_chunk:
+            chunks.append(current_chunk)
+
+        return chunks
+
     async def _produce_music(
         self,
         script: VideoScript,
         dirs: Dict[str, Path],
         channel: ChannelConfig,
     ) -> Path:
-        """Generate background music using ElevenLabs Music API.
+        """Produce background music: local file first, ElevenLabs as fallback.
+
+        Priority:
+        1. Random file from assets/music/{channel.name}/
+        2. ElevenLabs music generation (existing behavior)
 
         Args:
             script: The video script (used for duration calculation).
             dirs: Must include "audio" key.
-            channel: Channel config (used for music_style).
+            channel: Channel config.
 
         Returns:
-            Path to the generated music MP3 file.
+            Path to the music MP3 file (looped/trimmed to match narration).
         """
         music_path = dirs["audio"] / "music.mp3"
 
@@ -173,16 +279,147 @@ class AudioProducer:
             logger.info("Music already exists, skipping generation (%d bytes)", music_path.stat().st_size)
             return music_path
 
-        # Calculate music duration from script, capped at 300 seconds (300,000 ms)
+        # Calculate target duration from script
         total_seconds = sum(
             seg.duration_estimate_seconds for seg in script.script_segments
         )
+
+        # Try local music first
+        local_music = await self._load_local_music(channel.name, total_seconds, music_path)
+        if local_music is not None:
+            return local_music
+
+        # Fallback: ElevenLabs music generation
+        return await self._produce_music_elevenlabs(dirs, channel, total_seconds)
+
+    async def _load_local_music(
+        self, channel_name: str, target_duration: float, output_path: Path
+    ) -> Optional[Path]:
+        """Pick a random local music file and loop/trim it to target duration.
+
+        Looks in {config.music.local_music_dir}/{channel_name}/ for audio files.
+
+        Args:
+            channel_name: Channel name (subdirectory name).
+            target_duration: Desired music duration in seconds.
+            output_path: Where to write the final looped/trimmed music file.
+
+        Returns:
+            Path to the output file if successful, None if no local music available.
+        """
+        music_dir = self.config.music.local_music_dir / channel_name
+        if not music_dir.is_dir():
+            logger.info("No local music directory: %s", music_dir)
+            return None
+
+        # Collect all supported audio files
+        supported = self.config.music.supported_formats
+        candidates: List[Path] = []
+        for ext in supported:
+            candidates.extend(music_dir.glob(f"*.{ext}"))
+
+        if not candidates:
+            logger.info("No music files found in %s", music_dir)
+            return None
+
+        # Pick a random track
+        chosen = random.choice(candidates)
+        logger.info("Selected local music: %s", chosen.name)
+
+        # Probe the duration of the chosen file
+        try:
+            source_duration = await self._probe_audio_duration(chosen)
+        except RuntimeError as exc:
+            logger.warning("Could not probe local music file %s: %s", chosen, exc)
+            return None
+
+        # Loop/trim to match target duration using ffmpeg
+        await self._loop_trim_audio(chosen, output_path, source_duration, target_duration)
+
+        logger.info(
+            "Local music prepared: %s -> %s (%.1fs)",
+            chosen.name, output_path, target_duration,
+        )
+        return output_path
+
+    async def _loop_trim_audio(
+        self, source: Path, output: Path, source_duration: float, target_duration: float
+    ) -> None:
+        """Loop (if shorter) or trim (if longer) an audio file to a target duration.
+
+        Uses ffmpeg's -stream_loop for looping and -t for trimming.
+        Adds a short fade-out at the end to avoid abrupt cuts.
+
+        Args:
+            source: Path to the source audio file.
+            output: Path for the output file.
+            source_duration: Duration of the source file in seconds.
+            target_duration: Desired output duration in seconds.
+        """
+        fade_duration = min(3.0, target_duration * 0.05)
+        fade_start = target_duration - fade_duration
+
+        if source_duration >= target_duration:
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", str(source),
+                "-t", str(target_duration),
+                "-af", f"afade=t=out:st={fade_start}:d={fade_duration}",
+                "-c:a", "libmp3lame", "-q:a", "2",
+                str(output),
+            ]
+        else:
+            loops_needed = int(target_duration / source_duration) + 1
+            cmd = [
+                "ffmpeg", "-y",
+                "-stream_loop", str(loops_needed),
+                "-i", str(source),
+                "-t", str(target_duration),
+                "-af", f"afade=t=out:st={fade_start}:d={fade_duration}",
+                "-c:a", "libmp3lame", "-q:a", "2",
+                str(output),
+            ]
+
+        logger.info(
+            "Looping/trimming music: %.1fs source -> %.1fs target",
+            source_duration, target_duration,
+        )
+
+        process = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await process.communicate()
+
+        if process.returncode != 0:
+            raise RuntimeError(
+                f"ffmpeg loop/trim failed (rc={process.returncode}): {stderr.decode()}"
+            )
+
+    async def _produce_music_elevenlabs(
+        self,
+        dirs: Dict[str, Path],
+        channel: ChannelConfig,
+        total_seconds: float,
+    ) -> Path:
+        """Generate background music using ElevenLabs Music API (fallback).
+
+        Args:
+            dirs: Must include "audio" key.
+            channel: Channel config (used for music_style).
+            total_seconds: Target duration in seconds.
+
+        Returns:
+            Path to the generated music MP3 file.
+        """
+        music_path = dirs["audio"] / "music.mp3"
         music_length_ms = min(int(total_seconds * 1000), 300_000)
 
         prompt = f"{channel.music_style} background music for a YouTube video"
 
         logger.info(
-            "Generating music: style=%s, duration=%dms",
+            "Generating music via ElevenLabs: style=%s, duration=%dms",
             channel.music_style,
             music_length_ms,
         )

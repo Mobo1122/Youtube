@@ -3,6 +3,7 @@ from src.config import (
     PipelineConfig,
     AnthropicConfig,
     ElevenLabsConfig,
+    OpenAIConfig,
     FalConfig,
     ChannelConfig,
 )
@@ -26,7 +27,18 @@ def sample_channel():
         tone="informative but casual",
         video_length_minutes=8,
         voice_id="JBFqnCBsd6RMkjVDRZzb",
+        openai_voice="alloy",
         music_style="ambient electronic",
+    )
+
+
+@pytest.fixture
+def openai_config():
+    return PipelineConfig(
+        anthropic=AnthropicConfig(api_key="test-anthropic-key"),
+        elevenlabs=ElevenLabsConfig(api_key="test-elevenlabs-key"),
+        openai=OpenAIConfig(api_key="test-openai-key"),
+        fal=FalConfig(api_key="test-fal-key"),
     )
 
 

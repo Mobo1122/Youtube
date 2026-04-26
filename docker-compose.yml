@@ -1,0 +1,21 @@
+services:
+  studio:
+    build: .
+    container_name: yt-studio
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      # Persistent state
+      - ./config.yaml:/app/config.yaml:ro
+      - ./channels:/app/channels:ro
+      - ./tokens:/app/tokens
+      - ./client_secret.json:/app/client_secret.json:ro
+      - ./studio:/app/studio
+      - ./assets:/app/assets:ro
+      # Output (videos written here before upload, cleaned after)
+      - ./output:/app/output
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

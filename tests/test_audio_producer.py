@@ -150,7 +150,7 @@ class TestProduceNarration:
 
         with patch.object(ap, "_tts_segment", side_effect=fake_tts):
             segments = await ap._produce_narration(
-                script, dirs, sample_channel.voice_id
+                script, dirs, sample_channel.voice_id, sample_channel.openai_voice
             )
 
         # Should have produced one segment file per script segment
@@ -162,6 +162,32 @@ class TestProduceNarration:
         # Each segment file should contain the fake audio bytes
         for seg_path in segments:
             assert seg_path.read_bytes() == fake_audio
+
+    async def test_produce_narration_uses_openai_when_configured(
+        self, openai_config, sample_channel, tmp_path
+    ):
+        ap = AudioProducer(openai_config)
+        script = _make_script()
+
+        dirs = {
+            "audio": tmp_path / "audio",
+            "audio_segments": tmp_path / "audio" / "narration_segments",
+        }
+        for d in dirs.values():
+            d.mkdir(parents=True, exist_ok=True)
+
+        fake_audio = b"\xff\xfb\x90\x00" + b"\x00" * 100
+
+        with patch.object(ap, "_tts_openai", new_callable=AsyncMock, return_value=fake_audio) as mock_openai:
+            segments = await ap._produce_narration(
+                script, dirs, sample_channel.voice_id, sample_channel.openai_voice
+            )
+
+        assert len(segments) == 3
+        assert mock_openai.call_count == 3
+        # Verify it was called with the openai_voice, not the ElevenLabs voice_id
+        for call in mock_openai.call_args_list:
+            assert call[0][1] == "alloy"
 
 
 # ---------------------------------------------------------------------------
@@ -191,7 +217,9 @@ class TestProduceMusic:
             side_effect=lambda **kwargs: fake_music_iter(**kwargs)
         )
 
-        music_path = await ap._produce_music(script, dirs, sample_channel)
+        # Patch _load_local_music to return None (no local files)
+        with patch.object(ap, "_load_local_music", new_callable=AsyncMock, return_value=None):
+            music_path = await ap._produce_music(script, dirs, sample_channel)
 
         assert music_path.exists()
         assert music_path.suffix == ".mp3"
@@ -359,3 +387,150 @@ class TestProbeAudioDuration:
         with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=mock_process):
             with pytest.raises(RuntimeError, match="ffprobe failed"):
                 await ap._probe_audio_duration(audio_file)
+
+
+# ---------------------------------------------------------------------------
+# Test: Engine selection (_use_openai flag)
+# ---------------------------------------------------------------------------
+
+class TestEngineSelection:
+    """Verify TTS engine is chosen based on config."""
+
+    def test_uses_openai_when_configured(self, openai_config):
+        ap = AudioProducer(openai_config)
+        assert ap._use_openai is True
+        assert ap.openai_client is not None
+
+    def test_uses_elevenlabs_when_no_openai_key(self, base_config):
+        ap = AudioProducer(base_config)
+        assert ap._use_openai is False
+        assert ap.openai_client is None
+
+
+# ---------------------------------------------------------------------------
+# Test: _split_text_into_chunks
+# ---------------------------------------------------------------------------
+
+class TestSplitTextIntoChunks:
+    """Verify text chunking at sentence boundaries."""
+
+    def test_short_text_returns_single_chunk(self):
+        chunks = AudioProducer._split_text_into_chunks("Hello world.", 4096)
+        assert chunks == ["Hello world."]
+
+    def test_long_text_splits_at_sentences(self):
+        text = "First sentence. Second sentence. Third sentence."
+        chunks = AudioProducer._split_text_into_chunks(text, 30)
+        assert len(chunks) >= 2
+        reassembled = " ".join(chunks)
+        assert "First sentence." in reassembled
+        assert "Third sentence." in reassembled
+
+    def test_respects_max_chars(self):
+        sentences = [f"Sentence number {i}." for i in range(100)]
+        text = " ".join(sentences)
+        chunks = AudioProducer._split_text_into_chunks(text, 200)
+        for chunk in chunks:
+            # Each chunk should be <= max_chars, unless it's a single oversized sentence
+            if " " in chunk:
+                assert len(chunk) <= 200
+
+    def test_single_oversized_sentence_kept_intact(self):
+        text = "A" * 5000 + "."
+        chunks = AudioProducer._split_text_into_chunks(text, 4096)
+        assert len(chunks) == 1
+        assert chunks[0] == text
+
+    def test_empty_text_returns_empty_list(self):
+        chunks = AudioProducer._split_text_into_chunks("", 4096)
+        assert chunks == []
+
+
+# ---------------------------------------------------------------------------
+# Test: _tts_openai (mocked OpenAI client)
+# ---------------------------------------------------------------------------
+
+class TestTtsOpenai:
+    """Verify OpenAI TTS integration with mocked client."""
+
+    async def test_tts_openai_short_text(self, openai_config):
+        ap = AudioProducer(openai_config)
+        fake_response = MagicMock()
+        fake_response.read.return_value = b"\xff\xfb\x90\x00" + b"\x00" * 100
+
+        ap.openai_client.audio.speech.create = AsyncMock(return_value=fake_response)
+
+        result = await ap._tts_openai("Hello world.", "alloy")
+        assert len(result) > 0
+        ap.openai_client.audio.speech.create.assert_called_once()
+
+    async def test_tts_openai_long_text_splits(self, openai_config):
+        ap = AudioProducer(openai_config)
+        fake_response = MagicMock()
+        fake_response.read.return_value = b"\x00" * 50
+
+        ap.openai_client.audio.speech.create = AsyncMock(return_value=fake_response)
+
+        # Create text longer than max_chunk_chars (4096)
+        text = " ".join([f"This is sentence {i}." for i in range(500)])
+        result = await ap._tts_openai(text, "alloy")
+        assert ap.openai_client.audio.speech.create.call_count > 1
+
+    async def test_tts_openai_single_calls_api(self, openai_config):
+        ap = AudioProducer(openai_config)
+        fake_response = MagicMock()
+        fake_response.read.return_value = b"\xff" * 200
+
+        ap.openai_client.audio.speech.create = AsyncMock(return_value=fake_response)
+
+        result = await ap._tts_openai_single("Test text.", "fable")
+        assert result == b"\xff" * 200
+        ap.openai_client.audio.speech.create.assert_called_once_with(
+            model="tts-1-hd",
+            voice="fable",
+            input="Test text.",
+            response_format="mp3",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Test: _load_local_music
+# ---------------------------------------------------------------------------
+
+class TestLoadLocalMusic:
+    """Verify local music loading and fallback behavior."""
+
+    async def test_returns_none_when_no_directory(self, base_config, tmp_path):
+        ap = AudioProducer(base_config)
+        result = await ap._load_local_music("nonexistent_channel", 60.0, tmp_path / "out.mp3")
+        assert result is None
+
+    async def test_returns_none_when_directory_empty(self, base_config, tmp_path):
+        ap = AudioProducer(base_config)
+        music_dir = ap.config.music.local_music_dir / "test_channel"
+        music_dir.mkdir(parents=True, exist_ok=True)
+        result = await ap._load_local_music("test_channel", 60.0, tmp_path / "out.mp3")
+        assert result is None
+
+    async def test_picks_file_and_loops(self, base_config, tmp_path):
+        ap = AudioProducer(base_config)
+
+        # Create a fake music directory with a file
+        music_dir = ap.config.music.local_music_dir / "test_channel"
+        music_dir.mkdir(parents=True, exist_ok=True)
+        fake_track = music_dir / "track.mp3"
+        fake_track.write_bytes(b"\x00" * 100)
+
+        output_path = tmp_path / "music.mp3"
+
+        with patch.object(
+            ap, "_probe_audio_duration", new_callable=AsyncMock, return_value=30.0
+        ), patch.object(
+            ap, "_loop_trim_audio", new_callable=AsyncMock
+        ) as mock_loop:
+            # Make the output file exist so the return path check works
+            output_path.write_bytes(b"\x00" * 50)
+            result = await ap._load_local_music("test_channel", 120.0, output_path)
+
+        assert result == output_path
+        mock_loop.assert_called_once_with(fake_track, output_path, 30.0, 120.0)

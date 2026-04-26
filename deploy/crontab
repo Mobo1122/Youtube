@@ -1,0 +1,6 @@
+# YouTube Production Studio — runs every 4 hours
+0 */4 * * * . /etc/environment; cd /app && /usr/local/bin/ytstudio check >> /app/studio/logs/cron.log 2>&1
+
+# Weekly digest — Sundays at 10:00 UTC
+0 10 * * 0 . /etc/environment; cd /app && /usr/local/bin/ytstudio digest >> /app/studio/logs/cron.log 2>&1
+

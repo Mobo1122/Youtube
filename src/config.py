@@ -25,6 +25,18 @@ class ElevenLabsConfig(BaseModel):
     output_format: str = "mp3_44100_128"
 
 
+class OpenAIConfig(BaseModel):
+    api_key: str = ""
+    model: str = "tts-1-hd"
+    default_voice: str = "alloy"
+    max_chunk_chars: int = 4096
+
+
+class MusicConfig(BaseModel):
+    local_music_dir: Path = Path("assets/music")
+    supported_formats: List[str] = ["mp3", "wav", "flac", "ogg", "m4a"]
+
+
 class FalConfig(BaseModel):
     api_key: str = ""
     image_model: str = "fal-ai/flux/schnell"
@@ -62,6 +74,7 @@ class ChannelConfig(BaseModel):
     tone: str = "informative"
     video_length_minutes: int = 8
     voice_id: Optional[str] = None
+    openai_voice: Optional[str] = None
     music_style: str = "ambient"
     thumbnail_style: str = ""
     upload_schedule: UploadSchedule = UploadSchedule()
@@ -72,12 +85,25 @@ class ChannelConfig(BaseModel):
     reddit_sourcing: Optional[dict] = None
 
 
+class StudioConfig(BaseModel):
+    slack_webhook_url: str = ""
+    quality_min_score: float = 0.7
+    quality_max_attempts: int = 3
+    planning_horizon_days: int = 10
+    check_interval_hours: int = 4
+    daily_cost_alert_usd: float = 50.0
+    archive_after_days: int = 30
+
+
 class PipelineConfig(BaseModel):
     anthropic: AnthropicConfig = AnthropicConfig()
     elevenlabs: ElevenLabsConfig = ElevenLabsConfig()
+    openai: OpenAIConfig = OpenAIConfig()
+    music: MusicConfig = MusicConfig()
     fal: FalConfig = FalConfig()
     youtube: YouTubeConfig = YouTubeConfig()
     ffmpeg: FFmpegConfig = FFmpegConfig()
+    studio: StudioConfig = StudioConfig()
     output_dir: Path = Path("./output")
     log_level: str = "INFO"
 
@@ -96,7 +122,9 @@ def load_config(config_path: Path) -> PipelineConfig:
     env_overrides = {
         "ANTHROPIC_API_KEY": ("anthropic", "api_key"),
         "ELEVENLABS_API_KEY": ("elevenlabs", "api_key"),
+        "OPENAI_API_KEY": ("openai", "api_key"),
         "FAL_KEY": ("fal", "api_key"),
+        "SLACK_WEBHOOK_URL": ("studio", "slack_webhook_url"),
     }
     for env_var, (section, key) in env_overrides.items():
         value = os.environ.get(env_var)

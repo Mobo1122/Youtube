@@ -13,6 +13,14 @@ elevenlabs:
   music_model: "music_v1"
   output_format: "mp3_44100_128"
 
+openai:
+  api_key: ""  # or set OPENAI_API_KEY env var
+  model: "tts-1-hd"
+  default_voice: "alloy"
+
+music:
+  local_music_dir: "assets/music"
+
 fal:
   api_key: ""  # or set FAL_KEY env var
   kling_model: "fal-ai/kling-video/v2.1/master/text-to-video"
