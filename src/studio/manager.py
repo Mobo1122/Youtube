@@ -1,0 +1,651 @@
+"""Production Studio Manager — autonomous video production orchestrator.
+
+This is the cron entry point. Every run:
+1. Acquires a file lock (exits if another instance is running)
+2. Plans topics for unfilled publish slots (if needed)
+3. Produces the next planned video with quality gating
+4. Uploads with scheduled publish dates
+5. Sends weekly digest on Sundays
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import List, Optional
+
+import click
+
+from src.audio_producer import AudioProducer
+from src.config import (
+    ChannelConfig,
+    PipelineConfig,
+    load_channel_config,
+    load_config,
+)
+from src.description_builder import build_description
+from src.models import PipelineState, StageStatus
+from src.script_generator import ScriptGenerator
+from src.thumbnail_generator import ThumbnailGenerator
+from src.utils import (
+    ensure_output_dirs,
+    generate_video_id,
+    load_pipeline_state,
+    save_pipeline_state,
+    setup_logging,
+)
+from src.video_assembler import VideoAssembler
+from src.video_generator import VideoGenerator
+from src.youtube_uploader import YouTubeUploader
+
+from src.studio.calendar import CalendarEntry, ContentCalendar
+from src.studio.lockfile import StudioLock
+from src.studio.notifier import SlackNotifier
+from src.studio.quality_agent import (
+    generate_script_with_quality_gate,
+    review_thumbnails,
+)
+from src.studio.topic_agent import plan_topics
+
+logger = logging.getLogger(__name__)
+
+# Paths relative to project root
+CALENDAR_PATH = Path("studio/calendar.json")
+LOCK_PATH = Path("studio/.lock")
+CHANNELS_DIR = Path("channels")
+CONFIG_PATH = Path("config.yaml")
+TOKENS_DIR = Path("tokens")
+
+MIN_DISK_GB = 20
+
+
+def _load_all_channels() -> List[ChannelConfig]:
+    """Load all channel configs from the channels directory."""
+    channels = []
+    for path in sorted(CHANNELS_DIR.glob("*.yaml")):
+        try:
+            channels.append(load_channel_config(path))
+        except Exception as e:
+            logger.warning("Failed to load channel %s: %s", path.name, e)
+    return channels
+
+
+def _channel_has_token(channel: ChannelConfig) -> bool:
+    """Check if a channel has an OAuth token file."""
+    return (TOKENS_DIR / f"{channel.name}.json").exists()
+
+
+def _stage_completed(state: PipelineState, stage_name: str) -> bool:
+    return state.stages.get(stage_name) == StageStatus.COMPLETED
+
+
+def _mark_stage(state: PipelineState, stage_name: str, status: StageStatus) -> None:
+    state.stages[stage_name] = status
+
+
+# ---- Core Logic ----
+
+async def _do_planning(
+    config: PipelineConfig,
+    calendar: ContentCalendar,
+    channels: List[ChannelConfig],
+    notifier: SlackNotifier,
+) -> None:
+    """Plan topics for unfilled slots if last planning run was >24h ago."""
+    now = datetime.now(timezone.utc)
+
+    if calendar.last_planning_run:
+        try:
+            last = datetime.fromisoformat(calendar.last_planning_run)
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=timezone.utc)
+            hours_since = (now - last).total_seconds() / 3600
+            if hours_since < 24:
+                logger.info("Planning ran %.1fh ago, skipping", hours_since)
+                return
+        except ValueError:
+            pass
+
+    # Only plan for channels with OAuth tokens
+    plannable = [ch for ch in channels if _channel_has_token(ch)]
+    if not plannable:
+        logger.warning("No channels have OAuth tokens, skipping planning")
+        return
+
+    logger.info("Running topic planning for %d channels", len(plannable))
+    new_entries = await plan_topics(config, calendar, plannable)
+
+    for entry in new_entries:
+        calendar.add_entry(entry)
+
+    calendar.last_planning_run = now.isoformat()
+    calendar.save(CALENDAR_PATH)
+
+    if new_entries:
+        channel_set = set(e.channel for e in new_entries)
+        await notifier.notify("planning_complete", {
+            "count": len(new_entries),
+            "channels": len(channel_set),
+        })
+        logger.info("Planned %d new videos", len(new_entries))
+
+
+async def _detect_stuck(
+    calendar: ContentCalendar,
+    notifier: SlackNotifier,
+    stuck_hours: float = 12.0,
+) -> None:
+    """Mark entries stuck in 'generating' for too long as failed."""
+    now = datetime.now(timezone.utc)
+    generating = calendar.get_entries_by_status("generating")
+
+    for entry in generating:
+        if not entry.created_at:
+            continue
+        try:
+            started = datetime.fromisoformat(entry.created_at)
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            hours = (now - started).total_seconds() / 3600
+        except ValueError:
+            continue
+
+        if hours > stuck_hours:
+            logger.warning(
+                "Entry %s stuck in generating for %.1fh, marking as failed",
+                entry.entry_id, hours,
+            )
+            calendar.update_entry(
+                entry.entry_id,
+                status="failed",
+                error_message=f"Stuck in generating for {hours:.0f} hours",
+            )
+            await notifier.notify("video_failed", {
+                "channel": entry.channel,
+                "topic": entry.topic,
+                "error": f"Stuck for {hours:.0f}h (likely crashed)",
+            })
+
+    calendar.save(CALENDAR_PATH)
+
+
+async def _produce_next(
+    config: PipelineConfig,
+    calendar: ContentCalendar,
+    channels: List[ChannelConfig],
+    notifier: SlackNotifier,
+) -> None:
+    """Produce the next planned video with quality gating."""
+    # Check disk space
+    disk = shutil.disk_usage(".")
+    free_gb = disk.free / (1024 ** 3)
+    if free_gb < MIN_DISK_GB:
+        logger.warning("Low disk space: %.1f GB free (need %d GB)", free_gb, MIN_DISK_GB)
+        await notifier.notify("video_failed", {
+            "channel": "system",
+            "topic": "Disk space check",
+            "error": f"Only {free_gb:.1f} GB free, need {MIN_DISK_GB} GB",
+        })
+        return
+
+    entry = calendar.get_next_planned()
+    if entry is None:
+        logger.info("No planned videos to produce")
+        return
+
+    # Skip if this channel already has an active run
+    if calendar.has_active_run(entry.channel):
+        logger.info("Channel %s already has an active run, skipping", entry.channel)
+        return
+
+    # Find the channel config
+    channel = None
+    for ch in channels:
+        if ch.name == entry.channel:
+            channel = ch
+            break
+    if channel is None:
+        logger.error("Channel config not found for %s", entry.channel)
+        return
+
+    # Check token
+    if not _channel_has_token(channel):
+        logger.warning("No OAuth token for %s, skipping", channel.name)
+        return
+
+    logger.info("Starting production: %s / %s", entry.channel, entry.topic)
+    calendar.update_entry(entry.entry_id, status="generating")
+    calendar.save(CALENDAR_PATH)
+
+    await notifier.notify("video_started", {
+        "channel": entry.channel,
+        "topic": entry.topic,
+        "publish_date": entry.scheduled_publish_date,
+    })
+
+    try:
+        await _run_production(config, channel, entry, calendar, notifier)
+    except Exception as e:
+        logger.error("Production failed for %s: %s", entry.entry_id, e, exc_info=True)
+        calendar.update_entry(
+            entry.entry_id,
+            status="failed",
+            error_message=str(e)[:500],
+        )
+        calendar.save(CALENDAR_PATH)
+        await notifier.notify("video_failed", {
+            "channel": entry.channel,
+            "topic": entry.topic,
+            "error": str(e)[:200],
+        })
+
+
+async def _run_production(
+    config: PipelineConfig,
+    channel: ChannelConfig,
+    entry: CalendarEntry,
+    calendar: ContentCalendar,
+    notifier: SlackNotifier,
+) -> None:
+    """Execute the full pipeline for a single calendar entry with quality gating."""
+    video_id = entry.video_id or generate_video_id()
+    dirs = ensure_output_dirs(config.output_dir, entry.channel, video_id)
+    root_dir = dirs["root"]
+
+    # Resume support
+    state = load_pipeline_state(root_dir)
+    if state is not None:
+        logger.info("Resuming production for %s", state.video_id)
+    else:
+        state = PipelineState(
+            video_id=video_id,
+            channel_name=entry.channel,
+            topic=entry.topic,
+        )
+
+    calendar.update_entry(entry.entry_id, video_id=video_id)
+
+    # ---- Stage 1: Script Generation (with quality gate) ----
+    if not _stage_completed(state, "script_generation"):
+        logger.info("Stage 1/5: Script generation (quality-gated)...")
+        _mark_stage(state, "script_generation", StageStatus.RUNNING)
+        save_pipeline_state(state, root_dir)
+
+        if getattr(channel, "reddit_sourcing", None):
+            from src.reddit_sourcer import RedditSourcer
+            from src.reddit_script_generator import RedditScriptGenerator
+
+            sourcer = RedditSourcer(
+                min_words=channel.reddit_sourcing.get("min_story_words", 200),
+                min_score=channel.reddit_sourcing.get("min_score", 50),
+            )
+            exclude_ids = RedditSourcer.load_used_post_ids(
+                config.output_dir, entry.channel,
+            )
+            stories = await sourcer.fetch_stories(
+                theme=entry.topic,
+                target_word_count=int(channel.video_length_minutes * 130),
+                exclude_ids=exclude_ids,
+                channel_config_subs=channel.reddit_sourcing,
+            )
+            sourcer.save_stories(stories, root_dir / "reddit_stories.json")
+
+            reddit_gen = RedditScriptGenerator(config)
+            script = await reddit_gen.generate_reddit_script(stories, channel)
+            score = 0.8  # Reddit scripts skip quality gate (sourced content)
+
+            new_ids = [s.post_id for s in stories]
+            RedditSourcer.save_used_post_ids(config.output_dir, entry.channel, new_ids)
+        else:
+            script, score, feedback = await generate_script_with_quality_gate(
+                config, channel, entry.topic,
+                max_attempts=config.studio.quality_max_attempts,
+                min_score=config.studio.quality_min_score,
+            )
+
+        ScriptGenerator(config).save_script(script, root_dir / "script.json")
+        state.script = script
+
+        # Record quality score
+        calendar.update_entry(
+            entry.entry_id,
+            quality_scores=entry.quality_scores.model_copy(update={
+                "script_score": score,
+                "script_attempts": config.studio.quality_max_attempts,
+            }),
+        )
+
+        _mark_stage(state, "script_generation", StageStatus.COMPLETED)
+        save_pipeline_state(state, root_dir)
+        logger.info("Script generation complete (score=%.2f)", score)
+
+    script = state.script
+    if script is None:
+        raise RuntimeError("No script available after stage 1")
+
+    # ---- Stage 2: Audio Production ----
+    if not _stage_completed(state, "audio_production"):
+        logger.info("Stage 2/5: Audio production...")
+        _mark_stage(state, "audio_production", StageStatus.RUNNING)
+        save_pipeline_state(state, root_dir)
+
+        audio_prod = AudioProducer(config)
+        audio = await audio_prod.produce(script, dirs, channel)
+        state.audio = audio
+
+        _mark_stage(state, "audio_production", StageStatus.COMPLETED)
+        save_pipeline_state(state, root_dir)
+        logger.info("Audio production complete")
+
+    audio = state.audio
+    if audio is None:
+        raise RuntimeError("No audio available after stage 2")
+
+    # ---- Stage 3: Video Clip Generation ----
+    if not _stage_completed(state, "video_clip_generation"):
+        logger.info("Stage 3/5: Video clip generation...")
+        _mark_stage(state, "video_clip_generation", StageStatus.RUNNING)
+        save_pipeline_state(state, root_dir)
+
+        video_gen = VideoGenerator(config)
+        clips = await video_gen.generate_all_clips(script, dirs)
+        state.video_clips = clips
+
+        _mark_stage(state, "video_clip_generation", StageStatus.COMPLETED)
+        save_pipeline_state(state, root_dir)
+        logger.info("Video clip generation complete")
+
+    clips = state.video_clips
+
+    # ---- Stage 4: Video Assembly ----
+    if not _stage_completed(state, "video_assembly"):
+        logger.info("Stage 4/5: Video assembly...")
+        _mark_stage(state, "video_assembly", StageStatus.RUNNING)
+        save_pipeline_state(state, root_dir)
+
+        assembler = VideoAssembler(config)
+        video_assets = await assembler.assemble(clips, audio, dirs)
+        state.video_assets = video_assets
+
+        _mark_stage(state, "video_assembly", StageStatus.COMPLETED)
+        save_pipeline_state(state, root_dir)
+        logger.info("Video assembly complete")
+
+    # ---- Stage 5: Thumbnail Generation (with quality gate) ----
+    if not _stage_completed(state, "thumbnail_generation"):
+        logger.info("Stage 5/5: Thumbnail generation (quality-gated)...")
+        _mark_stage(state, "thumbnail_generation", StageStatus.RUNNING)
+        save_pipeline_state(state, root_dir)
+
+        best_thumbs = None
+        best_thumb_score = 0.0
+
+        for attempt in range(1, config.studio.quality_max_attempts + 1):
+            thumb_gen = ThumbnailGenerator(config)
+            thumbnails = await thumb_gen.generate(script, dirs, channel)
+            thumb_score, thumb_feedback = review_thumbnails(thumbnails)
+
+            if best_thumbs is None or thumb_score > best_thumb_score:
+                best_thumbs, best_thumb_score = thumbnails, thumb_score
+
+            if thumb_score >= config.studio.quality_min_score:
+                logger.info("Thumbnails passed on attempt %d (score=%.2f)", attempt, thumb_score)
+                break
+
+            if attempt < config.studio.quality_max_attempts:
+                logger.info(
+                    "Thumbnail attempt %d scored %.2f: %s — retrying",
+                    attempt, thumb_score, thumb_feedback,
+                )
+
+        state.thumbnails = best_thumbs or []
+        calendar.update_entry(
+            entry.entry_id,
+            quality_scores=entry.quality_scores.model_copy(update={
+                "thumbnail_score": best_thumb_score,
+                "thumbnail_attempts": attempt,
+            }),
+        )
+
+        _mark_stage(state, "thumbnail_generation", StageStatus.COMPLETED)
+        save_pipeline_state(state, root_dir)
+        logger.info("Thumbnail generation complete (score=%.2f)", best_thumb_score)
+
+    # ---- Upload to YouTube ----
+    if not _stage_completed(state, "youtube_upload"):
+        logger.info("Uploading to YouTube...")
+        _mark_stage(state, "youtube_upload", StageStatus.RUNNING)
+        save_pipeline_state(state, root_dir)
+
+        if state.video_assets is None:
+            raise RuntimeError("No video assets for upload")
+
+        description = build_description(
+            script, channel,
+            actual_segment_durations=audio.segment_durations if audio.segment_durations else None,
+        )
+
+        uploader = YouTubeUploader(config, channel=channel)
+        upload_result = uploader.upload(
+            video_path=state.video_assets.assembled_path,
+            title=script.title,
+            description=description,
+            tags=script.tags,
+            category_id=config.youtube.default_category_id,
+            privacy=channel.upload_schedule.privacy or config.youtube.default_privacy,
+            thumbnail_path=state.thumbnails[0].path if state.thumbnails else None,
+            publish_at=entry.scheduled_publish_date,
+        )
+        state.upload_result = upload_result
+
+        _mark_stage(state, "youtube_upload", StageStatus.COMPLETED)
+        save_pipeline_state(state, root_dir)
+
+        await notifier.notify("upload_complete", {
+            "channel": entry.channel,
+            "title": script.title,
+            "publish_date": entry.scheduled_publish_date,
+            "url": upload_result.url,
+        })
+        logger.info("Upload complete: %s", upload_result.url)
+
+    # ---- Finalize ----
+    now = datetime.now(timezone.utc).isoformat()
+    calendar.update_entry(
+        entry.entry_id,
+        status="scheduled",
+        cost_usd=state.total_cost_usd,
+        completed_at=now,
+    )
+    calendar.save(CALENDAR_PATH)
+
+    await notifier.notify("video_completed", {
+        "channel": entry.channel,
+        "topic": entry.topic,
+        "script_score": entry.quality_scores.script_score,
+        "cost": state.total_cost_usd,
+    })
+
+    save_pipeline_state(state, root_dir)
+    logger.info("Production complete for %s", entry.entry_id)
+
+
+async def _maybe_send_digest(
+    calendar: ContentCalendar,
+    notifier: SlackNotifier,
+) -> None:
+    """Send weekly digest on Sundays (at most once per week)."""
+    now = datetime.now(timezone.utc)
+    if now.weekday() != 6:  # 6 = Sunday
+        return
+
+    today_str = now.strftime("%Y-%m-%d")
+    if calendar.last_digest_date == today_str:
+        logger.info("Digest already sent today, skipping")
+        return
+
+    await notifier.send_weekly_digest(calendar)
+    calendar.last_digest_date = today_str
+    calendar.save(CALENDAR_PATH)
+    logger.info("Weekly digest sent")
+
+
+async def _cleanup_calendar(
+    config: PipelineConfig,
+    calendar: ContentCalendar,
+) -> None:
+    """Archive old entries and check daily cost."""
+    # Archive completed entries older than threshold
+    archived = calendar.archive_old_entries(config.studio.archive_after_days)
+    if archived:
+        # Save archived entries to history file
+        history_path = Path("studio/history.json")
+        existing = []
+        if history_path.exists():
+            try:
+                import json
+                existing = json.loads(history_path.read_text())
+            except (json.JSONDecodeError, Exception):
+                existing = []
+        existing.extend([e.model_dump() for e in archived])
+        history_path.write_text(json.dumps(existing, indent=2, default=str))
+        logger.info("Archived %d old calendar entries", len(archived))
+        calendar.save(CALENDAR_PATH)
+
+
+async def _check_daily_cost(
+    config: PipelineConfig,
+    calendar: ContentCalendar,
+    notifier: SlackNotifier,
+) -> None:
+    """Alert if today's cost exceeds threshold."""
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today_cost = sum(
+        e.cost_usd for e in calendar.entries
+        if e.completed_at and e.completed_at.startswith(today)
+    )
+    if today_cost > config.studio.daily_cost_alert_usd:
+        logger.warning("Daily cost alert: $%.2f exceeds $%.2f",
+                       today_cost, config.studio.daily_cost_alert_usd)
+        await notifier.notify("video_failed", {
+            "channel": "system",
+            "topic": "Cost alert",
+            "error": f"Daily cost ${today_cost:.2f} exceeds ${config.studio.daily_cost_alert_usd:.2f} limit",
+        })
+
+
+async def _run_check(config: PipelineConfig) -> None:
+    """Main studio check — called by cron every 4 hours."""
+    calendar = ContentCalendar.load(CALENDAR_PATH)
+    channels = _load_all_channels()
+    notifier = SlackNotifier(config.studio.slack_webhook_url)
+
+    await _cleanup_calendar(config, calendar)
+    await _do_planning(config, calendar, channels, notifier)
+    await _detect_stuck(calendar, notifier)
+    await _check_daily_cost(config, calendar, notifier)
+    await _produce_next(config, calendar, channels, notifier)
+    await _maybe_send_digest(calendar, notifier)
+
+
+# ---- CLI ----
+
+@click.group("ytstudio")
+def studio_cli():
+    """YouTube Production Studio — autonomous video pipeline."""
+    pass
+
+
+@studio_cli.command()
+def check():
+    """Run the studio check (normal cron entry point)."""
+    config = load_config(CONFIG_PATH)
+    setup_logging(config.log_level)
+
+    lock = StudioLock(LOCK_PATH)
+    if not lock.acquire():
+        click.echo("Another studio instance is running. Exiting.")
+        return
+
+    try:
+        asyncio.run(_run_check(config))
+    except Exception as e:
+        logger.error("Studio check failed: %s", e, exc_info=True)
+        click.echo(f"Error: {e}")
+    finally:
+        lock.release()
+
+
+@studio_cli.command()
+def plan():
+    """Force topic planning for all channels (ignores 24h cooldown)."""
+    config = load_config(CONFIG_PATH)
+    setup_logging(config.log_level)
+
+    calendar = ContentCalendar.load(CALENDAR_PATH)
+    channels = _load_all_channels()
+    notifier = SlackNotifier(config.studio.slack_webhook_url)
+
+    # Reset last_planning_run to force re-planning
+    calendar.last_planning_run = None
+
+    async def _plan():
+        await _do_planning(config, calendar, channels, notifier)
+
+    asyncio.run(_plan())
+    click.echo("Planning complete.")
+
+
+@studio_cli.command()
+def status():
+    """Print current calendar status."""
+    calendar = ContentCalendar.load(CALENDAR_PATH)
+
+    if not calendar.entries:
+        click.echo("Calendar is empty. Run 'ytstudio plan' to generate topics.")
+        return
+
+    # Group by status
+    for st in ("planned", "generating", "uploading", "scheduled", "published", "failed"):
+        entries = calendar.get_entries_by_status(st)
+        if not entries:
+            continue
+        click.echo(f"\n{st.upper()} ({len(entries)}):")
+        for e in sorted(entries, key=lambda x: x.scheduled_publish_date):
+            score = ""
+            if e.quality_scores.script_score is not None:
+                score = f" [q={e.quality_scores.script_score:.2f}]"
+            cost = f" ${e.cost_usd:.2f}" if e.cost_usd else ""
+            click.echo(
+                f"  {e.scheduled_publish_date[:10]} | {e.channel:<20} | "
+                f"{e.topic[:50]}{score}{cost}"
+            )
+
+    # Summary
+    total_cost = sum(e.cost_usd for e in calendar.entries)
+    click.echo(f"\nTotal entries: {len(calendar.entries)} | Total cost: ${total_cost:.2f}")
+
+
+@studio_cli.command()
+def digest():
+    """Send the weekly digest now."""
+    config = load_config(CONFIG_PATH)
+    setup_logging(config.log_level)
+
+    calendar = ContentCalendar.load(CALENDAR_PATH)
+    notifier = SlackNotifier(config.studio.slack_webhook_url)
+
+    if not notifier.enabled:
+        click.echo("Slack webhook not configured. Set studio.slack_webhook_url in config.yaml")
+        return
+
+    asyncio.run(notifier.send_weekly_digest(calendar))
+    click.echo("Weekly digest sent.")
+
+
+if __name__ == "__main__":
+    studio_cli()
