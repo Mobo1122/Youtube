@@ -19,3 +19,61 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  yt-ui-api:
+    build:
+      context: .
+      dockerfile: ui/api/Dockerfile
+    container_name: yt-ui-api
+    env_file: .env
+    volumes:
+      - ./output:/app/output:ro     # read-only: artifacts
+      - ./studio:/app/studio         # read-write: actions, state.db, logs
+      - ./channels:/app/channels:ro  # read-only: channel yaml
+    expose:
+      - "8000"
+    restart: unless-stopped
+    depends_on:
+      - studio
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  yt-ui-web:
+    build:
+      context: .
+      dockerfile: ui/web/Dockerfile
+    container_name: yt-ui-web
+    environment:
+      NEXT_PUBLIC_API_URL: http://yt-ui-api:8000
+      NODE_ENV: production
+    expose:
+      - "3000"
+    restart: unless-stopped
+    depends_on:
+      - yt-ui-api
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: yt-caddy
+    network_mode: host
+    env_file: .env
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    depends_on:
+      - yt-ui-web
+      - yt-ui-api
+
+volumes:
+  caddy_data:
+  caddy_config:
