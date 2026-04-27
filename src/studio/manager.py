@@ -21,6 +21,9 @@ from typing import List, Optional
 import click
 
 from src.audio_producer import AudioProducer
+from src.studio import db as studio_db
+from src.studio._paths import DB_PATH, ensure_studio_dirs
+from src.studio.recorder import StateRecorder
 from src.config import (
     ChannelConfig,
     PipelineConfig,
@@ -237,6 +240,32 @@ async def _produce_next(
             error_message=str(e)[:500],
         )
         calendar.save(CALENDAR_PATH)
+        # Mirror failure into the dashboard recorder, if a video_id was assigned.
+        if entry.video_id:
+            try:
+                rec = StateRecorder(DB_PATH)
+                try:
+                    state = load_pipeline_state(
+                        config.output_dir / entry.channel / entry.video_id,
+                    )
+                    failed_stage = None
+                    if state is not None:
+                        for name, status in state.stages.items():
+                            if status == StageStatus.RUNNING:
+                                failed_stage = name
+                                break
+                    if failed_stage:
+                        rec.stage_failed(entry.video_id, failed_stage, str(e)[:500])
+                    else:
+                        rec.runs.update_status(
+                            entry.video_id, status="failed",
+                            failure_reason=str(e)[:500],
+                            finished_at=int(__import__("time").time()),
+                        )
+                finally:
+                    rec.close()
+            except Exception:
+                logger.exception("Could not mirror failure to recorder")
         await notifier.notify("video_failed", {
             "channel": entry.channel,
             "topic": entry.topic,
@@ -269,11 +298,26 @@ async def _run_production(
 
     calendar.update_entry(entry.entry_id, video_id=video_id)
 
+    # Studio DB recording — surfaces this run on the dashboard.
+    # We don't wrap each stage in try/except here; the outer caller
+    # (_produce_next) catches and we mark failure there via the recorder.
+    ensure_studio_dirs()
+    studio_db.migrate(DB_PATH)
+    recorder = StateRecorder(DB_PATH)
+    if recorder.get_run(video_id) is None:
+        recorder.run_started(
+            video_id=video_id, channel=entry.channel,
+            topic=entry.topic, output_dir=str(root_dir),
+        )
+    else:
+        recorder.runs.update_status(video_id, status="running")
+
     # ---- Stage 1: Script Generation (with quality gate) ----
     if not _stage_completed(state, "script_generation"):
         logger.info("Stage 1/5: Script generation (quality-gated)...")
         _mark_stage(state, "script_generation", StageStatus.RUNNING)
         save_pipeline_state(state, root_dir)
+        recorder.stage_started(video_id, "script_generation")
 
         if getattr(channel, "reddit_sourcing", None):
             from src.reddit_sourcer import RedditSourcer
@@ -321,6 +365,7 @@ async def _run_production(
 
         _mark_stage(state, "script_generation", StageStatus.COMPLETED)
         save_pipeline_state(state, root_dir)
+        recorder.stage_completed(video_id, "script_generation")
         logger.info("Script generation complete (score=%.2f)", score)
 
     script = state.script
@@ -332,13 +377,15 @@ async def _run_production(
         logger.info("Stage 2/5: Audio production...")
         _mark_stage(state, "audio_production", StageStatus.RUNNING)
         save_pipeline_state(state, root_dir)
+        recorder.stage_started(video_id, "audio_production")
 
-        audio_prod = AudioProducer(config)
+        audio_prod = AudioProducer(config, video_id=video_id)
         audio = await audio_prod.produce(script, dirs, channel)
         state.audio = audio
 
         _mark_stage(state, "audio_production", StageStatus.COMPLETED)
         save_pipeline_state(state, root_dir)
+        recorder.stage_completed(video_id, "audio_production")
         logger.info("Audio production complete")
 
     audio = state.audio
@@ -350,6 +397,7 @@ async def _run_production(
         logger.info("Stage 3/5: Video clip generation...")
         _mark_stage(state, "video_clip_generation", StageStatus.RUNNING)
         save_pipeline_state(state, root_dir)
+        recorder.stage_started(video_id, "video_clip_generation")
 
         video_gen = VideoGenerator(config)
         clips = await video_gen.generate_all_clips(script, dirs)
@@ -357,6 +405,7 @@ async def _run_production(
 
         _mark_stage(state, "video_clip_generation", StageStatus.COMPLETED)
         save_pipeline_state(state, root_dir)
+        recorder.stage_completed(video_id, "video_clip_generation")
         logger.info("Video clip generation complete")
 
     clips = state.video_clips
@@ -366,6 +415,7 @@ async def _run_production(
         logger.info("Stage 4/5: Video assembly...")
         _mark_stage(state, "video_assembly", StageStatus.RUNNING)
         save_pipeline_state(state, root_dir)
+        recorder.stage_started(video_id, "video_assembly")
 
         assembler = VideoAssembler(config)
         video_assets = await assembler.assemble(clips, audio, dirs)
@@ -373,6 +423,7 @@ async def _run_production(
 
         _mark_stage(state, "video_assembly", StageStatus.COMPLETED)
         save_pipeline_state(state, root_dir)
+        recorder.stage_completed(video_id, "video_assembly")
         logger.info("Video assembly complete")
 
     # ---- Stage 5: Thumbnail Generation (with quality gate) ----
@@ -380,6 +431,7 @@ async def _run_production(
         logger.info("Stage 5/5: Thumbnail generation (quality-gated)...")
         _mark_stage(state, "thumbnail_generation", StageStatus.RUNNING)
         save_pipeline_state(state, root_dir)
+        recorder.stage_started(video_id, "thumbnail_generation")
 
         best_thumbs = None
         best_thumb_score = 0.0
@@ -413,6 +465,7 @@ async def _run_production(
 
         _mark_stage(state, "thumbnail_generation", StageStatus.COMPLETED)
         save_pipeline_state(state, root_dir)
+        recorder.stage_completed(video_id, "thumbnail_generation")
         logger.info("Thumbnail generation complete (score=%.2f)", best_thumb_score)
 
     # ---- Upload to YouTube ----
@@ -420,6 +473,7 @@ async def _run_production(
         logger.info("Uploading to YouTube...")
         _mark_stage(state, "youtube_upload", StageStatus.RUNNING)
         save_pipeline_state(state, root_dir)
+        recorder.stage_started(video_id, "youtube_upload")
 
         if state.video_assets is None:
             raise RuntimeError("No video assets for upload")
@@ -444,6 +498,7 @@ async def _run_production(
 
         _mark_stage(state, "youtube_upload", StageStatus.COMPLETED)
         save_pipeline_state(state, root_dir)
+        recorder.stage_completed(video_id, "youtube_upload")
 
         await notifier.notify("upload_complete", {
             "channel": entry.channel,
@@ -454,6 +509,13 @@ async def _run_production(
         logger.info("Upload complete: %s", upload_result.url)
 
     # ---- Finalize ----
+    if state.upload_result is not None:
+        recorder.run_completed(
+            video_id, youtube_video_id=state.upload_result.video_id,
+        )
+    else:
+        recorder.run_completed(video_id)
+    recorder.close()
     now = datetime.now(timezone.utc).isoformat()
     calendar.update_entry(
         entry.entry_id,
