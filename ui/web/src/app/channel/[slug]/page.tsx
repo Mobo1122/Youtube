@@ -4,6 +4,7 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 import { ChannelMasthead } from "@/components/channel/channel-masthead";
 import { RunHistoryTable } from "@/components/channel/run-history-table";
+import { UpcomingList } from "@/components/channel/upcoming-list";
 import { Hairline } from "@/components/primitives";
 
 export const dynamic = "force-dynamic";
@@ -15,9 +16,16 @@ export default async function ChannelDetailPage({
 }) {
   const { slug } = await params;
 
-  const [channelsRes, runsRes] = await Promise.all([
+  const now = new Date();
+  const horizon = new Date(now);
+  horizon.setMonth(horizon.getMonth() + 3); // upcoming = next 3 months
+
+  const [channelsRes, runsRes, calRes] = await Promise.all([
     api.GET("/api/channels"),
     api.GET("/api/runs", { params: { query: { channel: slug, limit: 200 } } }),
+    api.GET("/api/calendar", {
+      params: { query: { from: now.toISOString(), to: horizon.toISOString() } },
+    }),
   ]);
 
   if (channelsRes.error || runsRes.error) {
@@ -27,8 +35,11 @@ export default async function ChannelDetailPage({
   const channels = channelsRes.data ?? [];
   const channel = channels.find((c) => c.name === slug);
   const runs = runsRes.data ?? [];
+  const upcoming = (calRes.data ?? [])
+    .filter((e) => e.channel === slug)
+    .sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
 
-  if (!channel && runs.length === 0) {
+  if (!channel && runs.length === 0 && upcoming.length === 0) {
     notFound();
   }
 
@@ -55,6 +66,10 @@ export default async function ChannelDetailPage({
       />
 
       <Hairline className="my-8" />
+
+      <UpcomingList entries={upcoming} />
+
+      <Hairline className="my-10" />
 
       <RunHistoryTable runs={runs} />
     </main>
