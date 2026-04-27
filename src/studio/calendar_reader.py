@@ -43,6 +43,15 @@ def _calendar_path() -> Path:
     return _paths_mod.STUDIO_DIR / "calendar.json"
 
 
+def _normalise(raw: dict) -> dict:
+    """Accept both the studio orchestrator's canonical schema
+    (`scheduled_publish_date`) and the simpler `scheduled_at` field this
+    reader was originally written for. Returns kwargs for CalendarEntry."""
+    if "scheduled_at" not in raw and "scheduled_publish_date" in raw:
+        raw = {**raw, "scheduled_at": raw["scheduled_publish_date"]}
+    return raw
+
+
 def load_entries() -> list[CalendarEntry]:
     path = _calendar_path()
     if not path.is_file():
@@ -55,7 +64,7 @@ def load_entries() -> list[CalendarEntry]:
     out: list[CalendarEntry] = []
     for e in raw_entries:
         try:
-            out.append(CalendarEntry(**e))
+            out.append(CalendarEntry(**_normalise(e)))
         except Exception:
             continue  # skip malformed
     return out
