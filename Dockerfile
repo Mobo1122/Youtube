@@ -1,8 +1,9 @@
 FROM python:3.11-slim
 
-# System dependencies: FFmpeg for video assembly, cron for scheduling
+# System dependencies: FFmpeg for video assembly, cron for scheduling,
+# tzdata for the studio planner's per-channel scheduling timezones.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ffmpeg cron && \
+    apt-get install -y --no-install-recommends ffmpeg cron tzdata && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
