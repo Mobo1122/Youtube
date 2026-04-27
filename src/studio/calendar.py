@@ -224,14 +224,23 @@ class ContentCalendar(BaseModel):
     # ---- Cleanup ----
 
     def archive_old_entries(self, days: int = 30) -> List[CalendarEntry]:
-        """Remove entries older than N days. Returns the removed entries."""
+        """Remove entries that are no longer actionable. Returns the removed entries.
+
+        Archives:
+          - completed entries whose completed_at is older than `days`
+          - failed entries whose scheduled_publish_date has already passed
+            (no point keeping a failed entry once its slot is gone)
+        """
         cutoff = datetime.utcnow() - timedelta(days=days)
         cutoff_str = cutoff.isoformat()
+        now_str = datetime.utcnow().isoformat()
 
-        old = [
-            e for e in self.entries
-            if e.completed_at and e.completed_at < cutoff_str
-        ]
+        old: List[CalendarEntry] = []
+        for e in self.entries:
+            if e.completed_at and e.completed_at < cutoff_str:
+                old.append(e)
+            elif e.status == "failed" and e.scheduled_publish_date < now_str:
+                old.append(e)
         self.entries = [e for e in self.entries if e not in old]
         return old
 
