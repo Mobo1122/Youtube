@@ -569,7 +569,6 @@ async def _cleanup_calendar(
         existing = []
         if history_path.exists():
             try:
-                import json
                 existing = json.loads(history_path.read_text())
             except (json.JSONDecodeError, Exception):
                 existing = []
