@@ -576,7 +576,9 @@ async def _cleanup_calendar(
         existing.extend([e.model_dump() for e in archived])
         history_path.write_text(json.dumps(existing, indent=2, default=str))
         logger.info("Archived %d old calendar entries", len(archived))
-        calendar.save(CALENDAR_PATH)
+        # Destructive save — without merge=False, the merge logic would
+        # re-introduce the entries we just archived.
+        calendar.save(CALENDAR_PATH, merge=False)
 
 
 async def _check_daily_cost(

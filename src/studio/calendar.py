@@ -63,18 +63,18 @@ class ContentCalendar(BaseModel):
 
     # ---- Persistence ----
 
-    def save(self, path: Path) -> None:
+    def save(self, path: Path, *, merge: bool = True) -> None:
         """Save calendar to disk with atomic write.
 
-        Merges with the on-disk calendar before writing so a concurrent
-        process (e.g. ``ytstudio plan`` while a production run is in flight)
-        doesn't get clobbered by the in-memory snapshot. Conflict policy:
-        in-memory entries win for keys this process knows about; on-disk
-        entries with unknown ids are preserved.
+        With ``merge=True`` (default), preserves any entries on disk whose
+        ids we don't have in memory — this is the right behavior during
+        normal operation, where a concurrent ``ytstudio plan`` may have
+        added new entries. With ``merge=False``, the on-disk file is
+        replaced wholesale — the right behavior for cleanup/archive saves
+        that intentionally drop entries.
         """
         path.parent.mkdir(parents=True, exist_ok=True)
-        merged_entries: list[CalendarEntry]
-        if path.exists():
+        if merge and path.exists():
             try:
                 disk_data = json.loads(path.read_text())
                 disk_entries = [CalendarEntry(**e) for e in disk_data.get("entries", [])]
@@ -88,9 +88,9 @@ class ContentCalendar(BaseModel):
         else:
             merged_entries = list(self.entries)
 
-        merged = self.model_copy(update={"entries": merged_entries})
+        out = self.model_copy(update={"entries": merged_entries})
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(merged.model_dump_json(indent=2))
+        tmp.write_text(out.model_dump_json(indent=2))
         tmp.rename(path)
 
     @classmethod
