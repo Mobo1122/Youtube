@@ -39,9 +39,13 @@ export default async function ChannelDetailPage({
     .filter((e) => e.channel === slug)
     .sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
 
+  // Only 404 if the channel slug doesn't exist at all (no YAML config AND
+  // no historical run AND no scheduled entry). A configured-but-empty channel
+  // should still render — useful for brand-new channels awaiting their first run.
   if (!channel && runs.length === 0 && upcoming.length === 0) {
     notFound();
   }
+  const isEmpty = runs.length === 0 && upcoming.length === 0;
 
   const displayName = channel?.display_name ?? slug;
 

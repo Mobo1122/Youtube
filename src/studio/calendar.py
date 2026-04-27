@@ -64,10 +64,33 @@ class ContentCalendar(BaseModel):
     # ---- Persistence ----
 
     def save(self, path: Path) -> None:
-        """Save calendar to disk with atomic write."""
+        """Save calendar to disk with atomic write.
+
+        Merges with the on-disk calendar before writing so a concurrent
+        process (e.g. ``ytstudio plan`` while a production run is in flight)
+        doesn't get clobbered by the in-memory snapshot. Conflict policy:
+        in-memory entries win for keys this process knows about; on-disk
+        entries with unknown ids are preserved.
+        """
         path.parent.mkdir(parents=True, exist_ok=True)
+        merged_entries: list[CalendarEntry]
+        if path.exists():
+            try:
+                disk_data = json.loads(path.read_text())
+                disk_entries = [CalendarEntry(**e) for e in disk_data.get("entries", [])]
+                in_memory_ids = {e.entry_id for e in self.entries}
+                merged_entries = list(self.entries) + [
+                    e for e in disk_entries if e.entry_id not in in_memory_ids
+                ]
+            except (json.JSONDecodeError, Exception) as exc:
+                logger.warning("Failed to merge with on-disk calendar (%s); overwriting", exc)
+                merged_entries = list(self.entries)
+        else:
+            merged_entries = list(self.entries)
+
+        merged = self.model_copy(update={"entries": merged_entries})
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(self.model_dump_json(indent=2))
+        tmp.write_text(merged.model_dump_json(indent=2))
         tmp.rename(path)
 
     @classmethod
