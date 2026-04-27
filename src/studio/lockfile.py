@@ -48,7 +48,7 @@ class StudioLock:
         try:
             os.kill(pid, 0)  # Signal 0 = check existence only
             return False
-        except ProcessNotFoundError:
+        except ProcessLookupError:
             return True
         except PermissionError:
             return False  # Process exists but we can't signal it
