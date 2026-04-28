@@ -23,7 +23,20 @@ def _auto_approve_pipeline_gates(monkeypatch):
             _pipeline, "_wait_for_gate_decision", lambda *a, **kw: "approve"
         )
     except Exception:
-        # If pipeline fails to import (missing optional deps), just skip.
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _stub_audio_preflight(monkeypatch):
+    """Skip the TTS preflight in tests — they don't have real API keys."""
+    try:
+        import src.audio_producer as _ap
+
+        async def _noop(self):
+            return None
+
+        monkeypatch.setattr(_ap.AudioProducer, "preflight", _noop)
+    except Exception:
         pass
 
 
