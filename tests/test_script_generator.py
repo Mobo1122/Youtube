@@ -166,45 +166,48 @@ class TestGenerateLongScript:
         """Long script should call API: 1 outline + N act batches."""
         gen = ScriptGenerator(base_config)
 
-        outline_response = json.dumps({
+        outline_dict = {
             "title": "The Fall of Rome",
             "description": "A sleep story about ancient Rome",
             "tags": ["sleep", "history", "rome"],
             "thumbnail_concept": "Ancient Roman ruins at sunset",
+            "thumbnail_text": "ROME",
             "acts": [
                 {"act_number": 1, "title": "Act 1", "summary": "The beginning", "target_minutes": 50},
                 {"act_number": 2, "title": "Act 2", "summary": "The middle", "target_minutes": 50},
                 {"act_number": 3, "title": "Act 3", "summary": "The end", "target_minutes": 50},
             ],
-        })
+        }
 
-        act_response = json.dumps([
-            {
-                "segment_index": 0,
-                "segment_type": "content",
-                "narration_text": "Long ago, in the heart of an ancient empire...",
-                "visual_description": "Sweeping view of ancient Roman forum at dusk",
-                "duration_estimate_seconds": 300.0,
-            },
-            {
-                "segment_index": 1,
-                "segment_type": "content",
-                "narration_text": "The marble columns stood tall against the sky...",
-                "visual_description": "Close-up of marble columns with golden light",
-                "duration_estimate_seconds": 300.0,
-            },
-        ])
+        act_dict = {
+            "segments": [
+                {
+                    "segment_index": 0,
+                    "segment_type": "content",
+                    "narration_text": "Long ago, in the heart of an ancient empire...",
+                    "visual_description": "Sweeping view of ancient Roman forum at dusk",
+                    "duration_estimate_seconds": 300.0,
+                },
+                {
+                    "segment_index": 1,
+                    "segment_type": "content",
+                    "narration_text": "The marble columns stood tall against the sky...",
+                    "visual_description": "Close-up of marble columns with golden light",
+                    "duration_estimate_seconds": 300.0,
+                },
+            ],
+        }
 
         call_count = 0
 
-        async def mock_anthropic(prompt):
+        async def mock_tool(prompt, tool_name, schema, tool_description=""):
             nonlocal call_count
             call_count += 1
-            if call_count == 1:
-                return outline_response
-            return act_response
+            if tool_name == "submit_story_outline":
+                return outline_dict
+            return act_dict
 
-        with patch.object(gen, "_call_anthropic", side_effect=mock_anthropic):
+        with patch.object(gen, "_call_anthropic_with_tool", side_effect=mock_tool):
             result = await gen.generate_script("The Fall of Rome", sleep_channel)
 
         assert isinstance(result, VideoScript)
@@ -227,31 +230,34 @@ class TestGenerateLongScript:
         """Long script should carry title/description/tags from outline."""
         gen = ScriptGenerator(base_config)
 
-        outline_response = json.dumps({
+        outline_dict = {
             "title": "Journey Through Ancient Egypt",
             "description": "A calming exploration of the Nile",
             "tags": ["egypt", "sleep", "history"],
             "thumbnail_concept": "Pyramids under moonlight",
+            "thumbnail_text": "EGYPT",
             "acts": [
                 {"act_number": 1, "title": "Act 1", "summary": "The Nile", "target_minutes": 150},
             ],
-        })
+        }
 
-        act_response = json.dumps([
-            {
-                "segment_index": 0,
-                "segment_type": "content",
-                "narration_text": "The warm desert wind...",
-                "visual_description": "Golden sand dunes at sunset",
-                "duration_estimate_seconds": 300.0,
-            },
-        ])
+        act_dict = {
+            "segments": [
+                {
+                    "segment_index": 0,
+                    "segment_type": "content",
+                    "narration_text": "The warm desert wind...",
+                    "visual_description": "Golden sand dunes at sunset",
+                    "duration_estimate_seconds": 300.0,
+                },
+            ],
+        }
 
-        responses = iter([outline_response, act_response])
+        async def mock_tool(prompt, tool_name, schema, tool_description=""):
+            return outline_dict if tool_name == "submit_story_outline" else act_dict
 
         with patch.object(
-            gen, "_call_anthropic", new_callable=AsyncMock,
-            side_effect=lambda p: next(responses),
+            gen, "_call_anthropic_with_tool", side_effect=mock_tool,
         ):
             result = await gen.generate_script(
                 "Ancient Egypt", sleep_channel
