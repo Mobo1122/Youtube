@@ -93,46 +93,40 @@ class VideoAssembler:
     async def _concatenate_clips(
         self, clips: List[VideoClip], output: Path
     ) -> None:
-        """Concatenate video clips using ffmpeg xfade filter chain.
+        """Concatenate video clips using the ffmpeg concat demuxer.
 
-        For a single clip, simply copies the file.  For multiple clips, builds
-        an xfade filter chain with crossfade transitions between each pair.
+        Stream-copies each clip end-to-end (no re-encode, no crossfade) to
+        avoid the multi-hour x264 pass that ran before. For sleep content
+        with multi-minute clips, hard cuts are essentially invisible.
 
-        Args:
-            clips: Ordered list of VideoClip objects.
-            output: Destination path for the concatenated video.
+        If a future config flag re-enables crossfades, fall back to the
+        previous filter-chain approach via ``_concatenate_clips_xfade``.
         """
         if not clips:
             raise ValueError("No clips to concatenate")
 
         if len(clips) == 1:
-            # Single clip -- just copy it
             output.write_bytes(clips[0].clip_path.read_bytes())
             logger.info("Single clip copied to %s", output)
             return
 
-        filter_str = self._build_crossfade_filter(clips)
-
-        # Build input arguments: -i clip0.mp4 -i clip1.mp4 ...
-        input_args: List[str] = []
-        for clip in clips:
-            input_args.extend(["-i", str(clip.clip_path)])
-
-        # Determine the final output label from the filter chain
-        # For N clips there are N-1 transitions, final label is [vNN]
-        final_label = f"v{len(clips) - 1:02d}"
+        # Write a concat manifest the demuxer can read.
+        manifest = output.with_suffix(".concat.txt")
+        manifest.write_text(
+            "\n".join(f"file '{c.clip_path.resolve()}'" for c in clips) + "\n"
+        )
 
         cmd = [
             "ffmpeg", "-y",
-            *input_args,
-            "-filter_complex", filter_str,
-            "-map", f"[{final_label}]",
-            "-c:v", self.config.ffmpeg.video_codec,
-            "-pix_fmt", "yuv420p",
+            "-f", "concat", "-safe", "0",
+            "-i", str(manifest),
+            "-c", "copy",
             str(output),
         ]
-
-        await self._run_ffmpeg(cmd, "concatenate clips")
+        try:
+            await self._run_ffmpeg(cmd, "concatenate clips")
+        finally:
+            manifest.unlink(missing_ok=True)
 
     async def _mix_audio(
         self,
