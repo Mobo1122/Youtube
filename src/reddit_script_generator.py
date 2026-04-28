@@ -7,7 +7,12 @@ from typing import List
 
 from src.config import ChannelConfig, PipelineConfig
 from src.models import RedditStory, ScriptSegment, VideoScript
-from src.script_generator import ScriptGenerator, _extract_json
+from src.script_generator import (
+    ScriptGenerator,
+    _extract_json,
+    _ACT_SEGMENTS_SCHEMA,
+    _REDDIT_OUTLINE_SCHEMA,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -168,8 +173,10 @@ IMPORTANT:
 - Order stories within acts for good emotional flow
 - The title should feel like a curated compilation, not a random dump"""
 
-        raw = await self._script_gen._call_anthropic(prompt)
-        return _extract_json(raw)
+        return await self._script_gen._call_anthropic_with_tool(
+            prompt, "submit_reddit_outline", _REDDIT_OUTLINE_SCHEMA,
+            tool_description="Submit the Reddit-stories compilation outline.",
+        )
 
     async def _generate_act_segments(
         self,
@@ -227,21 +234,13 @@ NARRATION RULES:
 8. Gradually slow the pace as the act progresses
 9. IMPORTANT: Every visual_description must specify a dark navy/midnight blue background with subtle starfield, muted vintage tones (gold, cream, dusty blue, amber), and a calm premium aesthetic — this is the brand style
 
-Output {num_segments} segments. Each segment should be ~{seconds_per_segment:.0f} seconds (~{int(seconds_per_segment * 2)} words).
+Output {num_segments} segments. Each segment should be ~{seconds_per_segment:.0f} seconds (~{int(seconds_per_segment * 2)} words). Submit via the submit_act_segments tool."""
 
-Respond with ONLY valid JSON array (no markdown fences):
-[
-  {{
-    "segment_index": 0,
-    "segment_type": "content",
-    "narration_text": "The narration text...",
-    "visual_description": "Dark navy background with subtle stars, [calming scene description], muted vintage gold and cream tones",
-    "duration_estimate_seconds": {seconds_per_segment:.1f}
-  }}
-]"""
-
-        raw = await self._script_gen._call_anthropic(prompt)
-        segments = _extract_json(raw)
+        result = await self._script_gen._call_anthropic_with_tool(
+            prompt, "submit_act_segments", _ACT_SEGMENTS_SCHEMA,
+            tool_description="Submit the structured Reddit-narration script segments.",
+        )
+        segments = result.get("segments", [])
 
         # Ensure segment_type is set
         for seg in segments:

@@ -20,6 +20,84 @@ _ANTHROPIC_INPUT_USD_PER_TOKEN = 3.0 / 1_000_000
 _ANTHROPIC_OUTPUT_USD_PER_TOKEN = 15.0 / 1_000_000
 
 
+# ---------------------------------------------------------------------------
+# Tool-use JSON schemas — Anthropic guarantees output matches these.
+# ---------------------------------------------------------------------------
+
+_OUTLINE_SCHEMA: dict = {
+    "type": "object",
+    "required": ["title", "description", "tags", "thumbnail_concept", "thumbnail_text", "acts"],
+    "properties": {
+        "title": {"type": "string", "description": "YouTube title in sleep-channel engagement style. STRONGLY prefer leading with 'Fall Asleep to...' (or 'Fall Asleep Fast to...', 'Drift Off to...', 'Sleep Tonight to...'). Keep under ~85 chars. Do NOT include a specific duration or runtime."},
+        "description": {"type": "string", "description": "YouTube description with sleep/relaxation keywords. Do NOT mention a specific duration or runtime."},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "thumbnail_concept": {"type": "string"},
+        "thumbnail_text": {"type": "string", "description": "2-5 bold words for the thumbnail overlay."},
+        "acts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["act_number", "title", "summary", "target_minutes"],
+                "properties": {
+                    "act_number": {"type": "integer"},
+                    "title": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "target_minutes": {"type": "number"},
+                },
+            },
+        },
+    },
+}
+
+_REDDIT_OUTLINE_SCHEMA: dict = {
+    "type": "object",
+    "required": ["title", "description", "tags", "thumbnail_concept", "thumbnail_text", "acts"],
+    "properties": {
+        "title": {"type": "string"},
+        "description": {"type": "string"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "thumbnail_concept": {"type": "string"},
+        "thumbnail_text": {"type": "string"},
+        "acts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["act_number", "title", "summary", "story_indices", "target_minutes"],
+                "properties": {
+                    "act_number": {"type": "integer"},
+                    "title": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "story_indices": {"type": "array", "items": {"type": "integer"}},
+                    "target_minutes": {"type": "number"},
+                },
+            },
+        },
+    },
+}
+
+_ACT_SEGMENTS_SCHEMA: dict = {
+    "type": "object",
+    "required": ["segments"],
+    "properties": {
+        "segments": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["segment_index", "narration_text", "visual_description", "duration_estimate_seconds"],
+                "properties": {
+                    "segment_index": {"type": "integer"},
+                    "segment_type": {"type": "string", "enum": ["hook", "content", "cta"]},
+                    "narration_text": {"type": "string"},
+                    "visual_description": {"type": "string"},
+                    "duration_estimate_seconds": {"type": "number"},
+                    "sfx_description": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
+
 def _extract_json(raw: str) -> object:
     """Parse JSON from a Claude response, tolerant of common formatting noise.
 
@@ -207,8 +285,10 @@ Respond with ONLY valid JSON (no markdown fences):
   ]
 }}"""
 
-        raw = await self._call_anthropic(prompt)
-        return _extract_json(raw)
+        return await self._call_anthropic_with_tool(
+            prompt, "submit_story_outline", _OUTLINE_SCHEMA,
+            tool_description="Submit the structured outline of the sleep story.",
+        )
 
     async def _generate_act_segments(
         self,
@@ -255,19 +335,13 @@ STYLE GUIDELINES:
 - Each visual_description should describe a calming scene suitable for a still image with slow Ken Burns animation
 - IMPORTANT: Every visual_description must specify a dark navy/midnight blue background with subtle starfield, muted vintage tones (gold, cream, dusty blue, amber), and a calm premium aesthetic — this is the brand style
 
-Respond with ONLY valid JSON array (no markdown fences):
-[
-  {{
-    "segment_index": 0,
-    "segment_type": "content",
-    "narration_text": "The full narration text for this segment...",
-    "visual_description": "Detailed calming visual description for image generation",
-    "duration_estimate_seconds": {seconds_per_segment:.1f}
-  }}
-]"""
+Submit the result via the submit_act_segments tool. Each segment must include narration_text, visual_description, and duration_estimate_seconds (~{seconds_per_segment:.1f}s)."""
 
-        raw = await self._call_anthropic(prompt)
-        segments = _extract_json(raw)
+        result = await self._call_anthropic_with_tool(
+            prompt, "submit_act_segments", _ACT_SEGMENTS_SCHEMA,
+            tool_description="Submit the structured script segments for this act.",
+        )
+        segments = result.get("segments", [])
 
         # Ensure all segments have segment_type
         for seg in segments:
@@ -347,6 +421,68 @@ Respond with ONLY valid JSON as an array (no markdown fences, no extra text):
 ]
 
 Use "low", "medium", or "high" for estimated_views_potential."""
+
+    async def _call_anthropic_with_tool(
+        self, prompt: str, tool_name: str, tool_schema: dict, tool_description: str = "",
+    ) -> dict:
+        """Send a prompt to Anthropic and force structured JSON output via tool-use.
+
+        Anthropic constructs the tool-call input server-side from the schema, so
+        the result is guaranteed to be valid JSON matching the schema (no
+        markdown fences, no escaped-quote bugs in narration text).
+        """
+        logger.info(
+            "Calling Anthropic API with tool '%s' (model=%s)",
+            tool_name, self.config.anthropic.model,
+        )
+        message = await self.client.messages.create(
+            model=self.config.anthropic.model,
+            max_tokens=self.config.anthropic.max_tokens,
+            messages=[{"role": "user", "content": prompt}],
+            tools=[{
+                "name": tool_name,
+                "description": tool_description or f"Return structured {tool_name} data.",
+                "input_schema": tool_schema,
+            }],
+            tool_choice={"type": "tool", "name": tool_name},
+        )
+        if message.stop_reason == "max_tokens":
+            logger.warning(
+                "Anthropic response was truncated (hit max_tokens=%d).",
+                self.config.anthropic.max_tokens,
+            )
+
+        # Cost recording
+        self._record_cost(message)
+
+        # Tool-use response: find the tool_use block and return its input.
+        for block in message.content:
+            if getattr(block, "type", None) == "tool_use" and block.name == tool_name:
+                return dict(block.input)
+
+        raise RuntimeError(
+            f"Anthropic tool-use call did not return a tool_use block (stop_reason={message.stop_reason})"
+        )
+
+    def _record_cost(self, message) -> None:
+        try:
+            usage = message.usage
+            in_tokens = getattr(usage, "input_tokens", 0) or 0
+            out_tokens = getattr(usage, "output_tokens", 0) or 0
+            cost = (
+                in_tokens * _ANTHROPIC_INPUT_USD_PER_TOKEN
+                + out_tokens * _ANTHROPIC_OUTPUT_USD_PER_TOKEN
+            )
+            record_cost(
+                self.video_id,
+                stage="script_generation",
+                provider="anthropic",
+                units=float(in_tokens + out_tokens),
+                unit_type="tokens",
+                cost_usd=cost,
+            )
+        except Exception:
+            logger.exception("failed to record anthropic cost")
 
     async def _call_anthropic(self, prompt: str) -> str:
         """Send a prompt to the Anthropic API and return the text response.
