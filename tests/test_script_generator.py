@@ -200,12 +200,16 @@ class TestGenerateLongScript:
 
         call_count = 0
 
+        import copy
+
         async def mock_tool(prompt, tool_name, schema, tool_description=""):
             nonlocal call_count
             call_count += 1
+            # Return a fresh deep-copy each call so renumbering doesn't alias
+            # the same dict objects across acts.
             if tool_name == "submit_story_outline":
-                return outline_dict
-            return act_dict
+                return copy.deepcopy(outline_dict)
+            return copy.deepcopy(act_dict)
 
         with patch.object(gen, "_call_anthropic_with_tool", side_effect=mock_tool):
             result = await gen.generate_script("The Fall of Rome", sleep_channel)
