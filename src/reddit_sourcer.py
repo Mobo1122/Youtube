@@ -63,13 +63,24 @@ _THEME_SUBREDDITS: Dict[str, List[str]] = {
     "update": ["BestofRedditorUpdates"],
 }
 
-USER_AGENT = "MidnightSleepPipeline/1.0 (educational project)"
-BASE_URL = "https://www.reddit.com"
-MIN_DELAY_SECONDS = 7.5  # ~8 req/min
+import os
+
+DEFAULT_USER_AGENT = "MidnightSleepPipeline/1.0 (by /u/midnightsleep)"
+PUBLIC_BASE_URL = "https://www.reddit.com"
+OAUTH_BASE_URL = "https://oauth.reddit.com"
+TOKEN_URL = "https://www.reddit.com/api/v1/access_token"
+MIN_DELAY_SECONDS = 1.0  # Authenticated apps get 100 req/min — much higher than public.
 
 
 class RedditSourcer:
-    """Fetches real Reddit stories via public JSON endpoints (no auth required)."""
+    """Fetches real Reddit stories.
+
+    Uses the official Reddit OAuth 'installed_client' grant when
+    REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET are set in the environment
+    (works from any IP, including datacenter IPs that Reddit blocks for
+    anonymous JSON access). Falls back to the unauthenticated JSON
+    endpoints for local development if creds aren't configured.
+    """
 
     def __init__(
         self,
@@ -81,6 +92,37 @@ class RedditSourcer:
         self.min_score = min_score
         self.max_stories_per_sub = max_stories_per_sub
         self._last_request_time = 0.0
+
+        # OAuth credentials (read at construct time so env changes apply per-run)
+        self._client_id = os.environ.get("REDDIT_CLIENT_ID", "").strip()
+        self._client_secret = os.environ.get("REDDIT_CLIENT_SECRET", "").strip()
+        self._user_agent = (
+            os.environ.get("REDDIT_USER_AGENT", "").strip() or DEFAULT_USER_AGENT
+        )
+        self._use_oauth = bool(self._client_id and self._client_secret)
+        self._oauth_token: Optional[str] = None
+
+    @property
+    def base_url(self) -> str:
+        return OAUTH_BASE_URL if self._use_oauth else PUBLIC_BASE_URL
+
+    async def _ensure_token(self, client: httpx.AsyncClient) -> None:
+        """Fetch a Reddit OAuth installed_client token if we don't have one."""
+        if not self._use_oauth or self._oauth_token:
+            return
+        resp = await client.post(
+            TOKEN_URL,
+            auth=(self._client_id, self._client_secret),
+            data={
+                "grant_type": "https://oauth.reddit.com/grants/installed_client",
+                "device_id": "DO_NOT_TRACK_THIS_DEVICE",
+            },
+            headers={"User-Agent": self._user_agent},
+            timeout=20.0,
+        )
+        resp.raise_for_status()
+        self._oauth_token = resp.json()["access_token"]
+        logger.info("Reddit OAuth token acquired")
 
     async def fetch_stories(
         self,
@@ -111,10 +153,11 @@ class RedditSourcer:
         all_stories: List[RedditStory] = []
 
         async with httpx.AsyncClient(
-            headers={"User-Agent": USER_AGENT},
+            headers={"User-Agent": self._user_agent},
             timeout=30.0,
             follow_redirects=True,
         ) as client:
+            await self._ensure_token(client)
             for sub in subreddits:
                 stories = await self._fetch_subreddit_posts(
                     client, sub, sort="top", time_filter="month", limit=50,
@@ -173,16 +216,23 @@ class RedditSourcer:
         time_filter: str = "month",
         limit: int = 50,
     ) -> List[RedditStory]:
-        """Fetch posts from a subreddit's public JSON endpoint."""
-        url = f"{BASE_URL}/r/{subreddit}/{sort}.json"
-        params = {"limit": limit, "t": time_filter}
+        """Fetch posts from a subreddit. Uses OAuth when configured."""
+        # OAuth endpoints don't take .json suffix.
+        if self._use_oauth:
+            url = f"{self.base_url}/r/{subreddit}/{sort}"
+        else:
+            url = f"{self.base_url}/r/{subreddit}/{sort}.json"
+        params = {"limit": limit, "t": time_filter, "raw_json": 1}
+        headers = {}
+        if self._use_oauth and self._oauth_token:
+            headers["Authorization"] = f"Bearer {self._oauth_token}"
 
         # Rate limiting
         await self._rate_limit()
 
         for attempt in range(3):
             try:
-                resp = await client.get(url, params=params)
+                resp = await client.get(url, params=params, headers=headers)
 
                 if resp.status_code == 429:
                     wait = 2 ** (attempt + 1) * 5
