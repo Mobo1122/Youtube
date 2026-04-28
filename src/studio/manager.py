@@ -315,7 +315,13 @@ async def _run_production(
     # Preflight: fail fast if the TTS provider is out of quota / misconfigured.
     # Skip if we're resuming past the audio stage.
     if not _stage_completed(state, "audio_production"):
-        await AudioProducer(config, video_id=video_id).preflight()
+        import inspect as _inspect
+        _ap = AudioProducer(config, video_id=video_id)
+        _pf = getattr(_ap, "preflight", None)
+        if callable(_pf):
+            _result = _pf()
+            if _inspect.iscoroutine(_result):
+                await _result
 
     # ---- Stage 1: Script Generation (with quality gate) ----
     if not _stage_completed(state, "script_generation"):

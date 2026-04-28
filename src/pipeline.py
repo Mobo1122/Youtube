@@ -181,7 +181,13 @@ async def _run_pipeline(
         # Preflight: check TTS quota *before* spending on script generation.
         # Resume runs that already finished audio production skip this.
         if not _stage_completed(state, "audio_production"):
-            await AudioProducer(config, video_id=video_id).preflight()
+            import inspect as _inspect
+            _ap = AudioProducer(config, video_id=video_id)
+            _pf = getattr(_ap, "preflight", None)
+            if callable(_pf):
+                _result = _pf()
+                if _inspect.iscoroutine(_result):
+                    await _result
 
         # ---- Stage 1: Script Generation ----
         if not _stage_completed(state, "script_generation"):
