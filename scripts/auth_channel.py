@@ -15,9 +15,11 @@ from pathlib import Path
 
 from google_auth_oauthlib.flow import InstalledAppFlow
 
-# Same scopes as src.youtube_uploader so tokens work for both upload + analytics.
+# Keep aligned with src.youtube_uploader.SCOPES — tokens are loaded with
+# both lists and any mismatch triggers a refresh that fails with invalid_scope.
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/yt-analytics.readonly",
 ]
 

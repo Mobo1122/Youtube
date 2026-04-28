@@ -21,13 +21,19 @@ logger = logging.getLogger(__name__)
 
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
-    "https://www.googleapis.com/auth/youtube",
-    # Read-only analytics scope for the YouTube Analytics fetcher. Adding
-    # this scope here means new OAuth flows will request it; existing tokens
-    # on disk remain valid for uploads but must be re-authorized once to
-    # grant analytics access (see scripts/fetch_yt_metrics.py).
+    # Read-only scope so we can call channels.list(mine=True) before upload
+    # and verify the token is bound to the expected brand channel. Without
+    # this, uploads silently land on whichever channel the user happened to
+    # pick at the OAuth brand-account chooser.
+    "https://www.googleapis.com/auth/youtube.readonly",
+    # Analytics scope for scripts/fetch_yt_metrics.py.
     "https://www.googleapis.com/auth/yt-analytics.readonly",
 ]
+
+
+class ChannelMismatchError(RuntimeError):
+    """Raised when the OAuth token is bound to a different YouTube channel
+    than the one configured for this pipeline run."""
 
 # Chunk size for resumable uploads (10 MB)
 UPLOAD_CHUNK_SIZE = 1024 * 1024 * 10
@@ -56,6 +62,7 @@ class YouTubeUploader:
         self.config = config
         self.channel = channel
         self._credentials = None
+        self._channel_verified = False
 
     # ------------------------------------------------------------------
     # Public API
@@ -402,6 +409,8 @@ class YouTubeUploader:
         """Return an authenticated YouTube API service resource.
 
         Lazily authenticates on first call and caches the credentials.
+        Verifies that the token is bound to the configured channel so a
+        misconfigured OAuth flow cannot silently upload to the wrong place.
 
         Returns:
             A googleapiclient Resource for the YouTube Data API v3.
@@ -410,4 +419,36 @@ class YouTubeUploader:
             self._authenticate()
 
         service = build("youtube", "v3", credentials=self._credentials)
+        self._verify_channel_binding(service)
         return service
+
+    def _verify_channel_binding(self, service: object) -> None:
+        """Abort the upload if the token is bound to a different channel
+        than ``self.channel.youtube_channel_id`` (when both are configured).
+        """
+        if not self.channel or not getattr(self.channel, "youtube_channel_id", None):
+            return  # No expectation set; can't verify.
+        if self._channel_verified:
+            return
+        try:
+            resp = service.channels().list(part="snippet", mine=True).execute()  # type: ignore[attr-defined]
+        except Exception as exc:
+            logger.warning("Could not verify channel binding: %s", exc)
+            return  # Don't block uploads if the verification call fails for a transient reason.
+        items = resp.get("items", []) if isinstance(resp, dict) else []
+        if not items:
+            return
+        actual_id = items[0].get("id")
+        actual_title = items[0].get("snippet", {}).get("title", "?")
+        expected_id = self.channel.youtube_channel_id
+        if actual_id != expected_id:
+            raise ChannelMismatchError(
+                f"Token at tokens/{self.channel.name}.json is bound to YouTube "
+                f"channel {actual_id!r} ({actual_title!r}) but config expects "
+                f"{expected_id!r}. Re-OAuth and select the matching brand channel "
+                f"during the Google account picker."
+            )
+        logger.info(
+            "Channel binding verified: token => %s (%s)", actual_id, actual_title,
+        )
+        self._channel_verified = True
