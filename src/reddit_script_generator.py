@@ -7,7 +7,7 @@ from typing import List
 
 from src.config import ChannelConfig, PipelineConfig
 from src.models import RedditStory, ScriptSegment, VideoScript
-from src.script_generator import ScriptGenerator
+from src.script_generator import ScriptGenerator, _extract_json
 
 logger = logging.getLogger(__name__)
 
@@ -169,7 +169,7 @@ IMPORTANT:
 - The title should feel like a curated compilation, not a random dump"""
 
         raw = await self._script_gen._call_anthropic(prompt)
-        return json.loads(raw)
+        return _extract_json(raw)
 
     async def _generate_act_segments(
         self,
@@ -241,7 +241,7 @@ Respond with ONLY valid JSON array (no markdown fences):
 ]"""
 
         raw = await self._script_gen._call_anthropic(prompt)
-        segments = json.loads(raw)
+        segments = _extract_json(raw)
 
         # Ensure segment_type is set
         for seg in segments:

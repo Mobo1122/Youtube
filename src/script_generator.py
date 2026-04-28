@@ -20,6 +20,43 @@ _ANTHROPIC_INPUT_USD_PER_TOKEN = 3.0 / 1_000_000
 _ANTHROPIC_OUTPUT_USD_PER_TOKEN = 15.0 / 1_000_000
 
 
+def _extract_json(raw: str) -> object:
+    """Parse JSON from a Claude response, tolerant of common formatting noise.
+
+    Strips markdown code fences (```json ... ```), trims surrounding whitespace
+    and prose, and falls back to extracting the largest balanced {...} or [...]
+    span if the whole response isn't pure JSON.
+    """
+    text = raw.strip()
+    # Strip ```json or ``` fences.
+    if text.startswith("```"):
+        # Drop opening fence line.
+        first_newline = text.find("\n")
+        if first_newline != -1:
+            text = text[first_newline + 1 :]
+        # Drop closing fence.
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[:-3].rstrip()
+
+    text = text.strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    # Find the largest balanced object or array span.
+    for opener, closer in (("{", "}"), ("[", "]")):
+        start = text.find(opener)
+        end = text.rfind(closer)
+        if start != -1 and end > start:
+            try:
+                return json.loads(text[start : end + 1])
+            except json.JSONDecodeError:
+                continue
+    # Last-ditch: re-raise the original error to surface what went wrong.
+    return json.loads(text)
+
+
 class ScriptGenerator:
     """Generates video scripts and topic ideas using Claude."""
 
@@ -39,7 +76,7 @@ class ScriptGenerator:
 
         prompt = self._build_script_prompt(topic, channel)
         raw = await self._call_anthropic(prompt)
-        data = json.loads(raw)
+        data = _extract_json(raw)
         return VideoScript(**data)
 
     async def generate_topics(
@@ -48,7 +85,7 @@ class ScriptGenerator:
         """Generate ranked topic ideas for a channel."""
         prompt = self._build_topics_prompt(channel, count)
         raw = await self._call_anthropic(prompt)
-        data = json.loads(raw)
+        data = _extract_json(raw)
         return [TopicIdea(**item) for item in data]
 
     async def generate_script_batch(
@@ -171,7 +208,7 @@ Respond with ONLY valid JSON (no markdown fences):
 }}"""
 
         raw = await self._call_anthropic(prompt)
-        return json.loads(raw)
+        return _extract_json(raw)
 
     async def _generate_act_segments(
         self,
@@ -230,7 +267,7 @@ Respond with ONLY valid JSON array (no markdown fences):
 ]"""
 
         raw = await self._call_anthropic(prompt)
-        segments = json.loads(raw)
+        segments = _extract_json(raw)
 
         # Ensure all segments have segment_type
         for seg in segments:

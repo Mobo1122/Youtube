@@ -32,13 +32,22 @@ TIER2_SUBREDDITS = [
     "BestofRedditorUpdates",
 ]
 
-# Theme-to-subreddit mapping for special format episodes
+# Theme-to-subreddit mapping for special format episodes.
+# Order matters — first key found in the (lowercased) theme wins, so put
+# the more specific phrases above the broad ones.
 _THEME_SUBREDDITS: Dict[str, List[str]] = {
-    "aita": ["AmItheAsshole"],
+    # Specific phrases first.
+    "malicious compliance": ["MaliciousCompliance", "antiwork", "ProRevenge"],
+    "choosing beggars": ["ChoosingBeggars", "entitledparents", "AmItheAsshole"],
+    "entitled parents": ["entitledparents", "ChoosingBeggars", "AmItheAsshole"],
     "am i the": ["AmItheAsshole"],
+    "tifu": ["tifu"],
+    # Single-word aliases.
+    "aita": ["AmItheAsshole"],
     "revenge": ["ProRevenge", "NuclearRevenge", "MaliciousCompliance"],
     "work": ["MaliciousCompliance", "ChoosingBeggars", "antiwork"],
     "workplace": ["MaliciousCompliance", "ChoosingBeggars", "antiwork"],
+    "antiwork": ["antiwork", "MaliciousCompliance", "ChoosingBeggars"],
     "creepy": ["LetsNotMeet", "nosleep", "Paranormal"],
     "scary": ["LetsNotMeet", "nosleep", "Paranormal"],
     "horror": ["LetsNotMeet", "nosleep", "Paranormal"],
@@ -50,7 +59,6 @@ _THEME_SUBREDDITS: Dict[str, List[str]] = {
     "neighbor": ["AmItheAsshole", "ProRevenge", "MaliciousCompliance"],
     "family": ["AmItheAsshole", "entitledparents", "TrueOffMyChest"],
     "wedding": ["AmItheAsshole", "weddingshaming", "BridezillasStories"],
-    "tifu": ["tifu"],
     "confession": ["TrueOffMyChest", "confession"],
     "update": ["BestofRedditorUpdates"],
 }
