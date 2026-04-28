@@ -250,6 +250,37 @@ class AudioProducer:
         )
         return response.read()
 
+    async def preflight(self) -> None:
+        """Verify the configured TTS provider can actually accept work.
+
+        Runs a tiny call (~1 character) before any expensive upstream stage
+        (script generation, video clip generation, etc.) so quota / scope /
+        auth failures abort the run for ~$0.0001 instead of $1-3 in
+        already-paid-for Anthropic + FAL spend.
+        """
+        if self._use_openai:
+            assert self.openai_client is not None
+            try:
+                await self.openai_client.audio.speech.create(
+                    model=self.config.openai.model,
+                    voice=self.config.openai.default_voice,
+                    input=".",
+                    response_format="mp3",
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    f"OpenAI TTS preflight failed: {exc}. "
+                    "Top up your account or switch provider before running."
+                ) from exc
+        else:
+            # Cheapest validation we can do for ElevenLabs without spending
+            # quota: ensure the API key is non-empty. A real test would burn
+            # ElevenLabs credits.
+            if not self.config.elevenlabs.api_key:
+                raise RuntimeError(
+                    "ElevenLabs API key is empty and OpenAI TTS not configured."
+                )
+
     @staticmethod
     def _split_text_into_chunks(text: str, max_chars: int) -> List[str]:
         """Split text into chunks at sentence boundaries, each <= max_chars.

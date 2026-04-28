@@ -312,6 +312,11 @@ async def _run_production(
     else:
         recorder.runs.update_status(video_id, status="running")
 
+    # Preflight: fail fast if the TTS provider is out of quota / misconfigured.
+    # Skip if we're resuming past the audio stage.
+    if not _stage_completed(state, "audio_production"):
+        await AudioProducer(config, video_id=video_id).preflight()
+
     # ---- Stage 1: Script Generation (with quality gate) ----
     if not _stage_completed(state, "script_generation"):
         logger.info("Stage 1/5: Script generation (quality-gated)...")

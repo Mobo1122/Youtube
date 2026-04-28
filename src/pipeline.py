@@ -178,6 +178,11 @@ async def _run_pipeline(
         # Kick off background heartbeat loop (cancelled in finally).
         heartbeat_task = asyncio.create_task(_heartbeat_loop(recorder, video_id))
 
+        # Preflight: check TTS quota *before* spending on script generation.
+        # Resume runs that already finished audio production skip this.
+        if not _stage_completed(state, "audio_production"):
+            await AudioProducer(config, video_id=video_id).preflight()
+
         # ---- Stage 1: Script Generation ----
         if not _stage_completed(state, "script_generation"):
             if _check_for_cancel(video_id):
