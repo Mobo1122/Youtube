@@ -219,22 +219,51 @@ class YouTubeUploader:
     ) -> None:
         """Set a custom thumbnail for an uploaded video.
 
-        Args:
-            service: Authenticated YouTube API service resource.
-            video_id: The YouTube video ID.
-            thumbnail_path: Path to the thumbnail image file.
+        YouTube's thumbnail endpoint occasionally returns 403
+        "thumbnail can't be set / not properly authorized" for the first
+        several seconds after a fresh upload — the video isn't yet
+        registered in the channel's content set. We retry with backoff.
         """
+        import time as _t
+
         logger.info(
             "Setting thumbnail for video %s from %s", video_id, thumbnail_path
         )
 
-        media = MediaFileUpload(str(thumbnail_path))
-        service.thumbnails().set(
-            videoId=video_id,
-            media_body=media,
-        ).execute()
-
-        logger.info("Thumbnail set successfully for video %s", video_id)
+        delays = [0, 5, 10, 20, 40]  # seconds between attempts
+        last_err: Optional[Exception] = None
+        for attempt, delay in enumerate(delays):
+            if delay:
+                _t.sleep(delay)
+            try:
+                media = MediaFileUpload(str(thumbnail_path))
+                service.thumbnails().set(
+                    videoId=video_id,
+                    media_body=media,
+                ).execute()
+                logger.info(
+                    "Thumbnail set on attempt %d/%d for video %s",
+                    attempt + 1, len(delays), video_id,
+                )
+                return
+            except Exception as exc:
+                last_err = exc
+                msg = str(exc)
+                # Only retry on the eventually-consistent 403; other errors are real.
+                if "forbidden" in msg or "thumbnail can't be set" in msg or "403" in msg:
+                    logger.info(
+                        "Thumbnail attempt %d/%d returned 403, retrying in %ds",
+                        attempt + 1, len(delays),
+                        delays[attempt + 1] if attempt + 1 < len(delays) else 0,
+                    )
+                    continue
+                raise
+        # Out of retries — log and continue (don't fail the whole run).
+        logger.warning(
+            "Failed to set thumbnail for %s after %d attempts: %s. "
+            "You may need to verify your channel for custom thumbnails.",
+            video_id, len(delays), last_err,
+        )
 
     def _build_upload_body(
         self,

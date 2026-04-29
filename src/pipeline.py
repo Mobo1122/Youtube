@@ -64,6 +64,46 @@ async def _heartbeat_loop(recorder: StateRecorder, video_id: str, interval_s: in
         await asyncio.sleep(interval_s)
 
 
+def _mark_calendar_entry_done(
+    channel_name: str, topic: str, upload_result, video_id: str,
+) -> None:
+    """Mark the matching calendar entry as scheduled+completed so the studio
+    orchestrator doesn't re-pick the same topic on its next planning tick.
+
+    Best-effort: if the calendar isn't present, or the entry isn't found,
+    we just log and continue — the upload itself already succeeded.
+    """
+    try:
+        from src.studio._paths import STUDIO_DIR
+        import json
+        from datetime import datetime, timezone
+
+        cal_path = STUDIO_DIR / "calendar.json"
+        if not cal_path.is_file():
+            return
+        data = json.loads(cal_path.read_text())
+        now_iso = datetime.now(timezone.utc).isoformat()
+        matched = 0
+        for e in data.get("entries", []):
+            if (
+                e.get("channel") == channel_name
+                and e.get("topic") == topic
+                and e.get("status") not in ("scheduled", "archived")
+            ):
+                e["status"] = "scheduled"
+                e["completed_at"] = now_iso
+                e["video_id"] = video_id
+                e["youtube_url"] = upload_result.url
+                matched += 1
+        if matched:
+            tmp = cal_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2))
+            tmp.rename(cal_path)
+            logger.info("Marked %d calendar entries as scheduled (channel=%s)", matched, channel_name)
+    except Exception:
+        logger.exception("Could not update calendar after upload (non-fatal)")
+
+
 def _check_for_cancel(video_id: str) -> bool:
     """Return True if a cancel action targeting this video_id is pending.
 
@@ -366,31 +406,6 @@ async def _run_pipeline(
         else:
             click.echo("Stage 5/5: Thumbnail generation (skipped - already completed)")
 
-        # ---- Gate: Thumbnail Approval ----
-        # Pause for UI approval after thumbnails exist, before upload begins.
-        if (
-            upload
-            and state.thumbnails
-            and not _stage_completed(state, "youtube_upload")
-        ):
-            decision = _wait_for_gate_decision(
-                video_id, "thumbnail_approval", recorder,
-            )
-            if decision == "reject":
-                recorder.run_cancelled(
-                    video_id, reason="thumbnails rejected at gate",
-                )
-                raise PipelineCancelled()
-            if decision == "regenerate":
-                _mark_stage(state, "thumbnail_generation", StageStatus.PENDING)
-                state.thumbnails = []
-                save_pipeline_state(state, root_dir)
-                click.echo("  ↻ thumbnail regenerate requested — exiting for retry.")
-                recorder.run_cancelled(
-                    video_id, reason="thumbnails regenerate requested",
-                )
-                raise PipelineCancelled()
-
         # ---- Optional: YouTube Upload ----
         if upload and not _stage_completed(state, "youtube_upload"):
             if _check_for_cancel(video_id):
@@ -455,6 +470,7 @@ async def _run_pipeline(
         # Mark run complete; include YouTube video ID when available.
         if state.upload_result is not None:
             recorder.run_completed(video_id, youtube_video_id=state.upload_result.video_id)
+            _mark_calendar_entry_done(channel_name, topic, state.upload_result, video_id)
         else:
             recorder.run_completed(video_id)
 
