@@ -5,9 +5,11 @@ All methods are idempotency-friendly: calling twice does not corrupt state.
 """
 from __future__ import annotations
 
+import logging
+import sqlite3
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from src.studio import db
 from src.studio.repos import (
@@ -20,6 +22,8 @@ from src.studio.repos import (
     StageRecord,
     StageRepo,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _now() -> int:
@@ -35,6 +39,37 @@ class StateRecorder:
         self.costs = CostRepo(self._conn)
         self.gates = GateRepo(self._conn)
         self.actions = ActionRepo(self._conn)
+        # Per-video metadata kept in memory so we can re-create a missing
+        # `runs` row if a downstream FK upsert fails (e.g. after a state.db
+        # swap or a race with another writer).
+        self._run_meta: dict[str, dict] = {}
+
+    def _heal_and_retry(
+        self, op: Callable[[], None], video_id: str,
+    ) -> None:
+        """Run `op`. If it fails with a FOREIGN KEY constraint error and
+        we have cached metadata for this `video_id`, re-insert the runs
+        row and retry once. Any other error (or healing failure) is
+        re-raised so the caller can see it.
+        """
+        try:
+            op()
+        except sqlite3.IntegrityError as exc:
+            if "FOREIGN KEY" not in str(exc):
+                raise
+            meta = self._run_meta.get(video_id)
+            if meta is None:
+                raise
+            logger.warning(
+                "Recorder FK violation for %s — re-creating runs row from "
+                "cached metadata and retrying", video_id,
+            )
+            try:
+                self.runs.insert(RunRecord(**meta))
+            except sqlite3.IntegrityError:
+                # Row already exists — fine, just retry the op.
+                pass
+            op()
 
     # ---- Run lifecycle ---------------------------------------------------
 
@@ -42,11 +77,14 @@ class StateRecorder:
         self, video_id: str, channel: str, topic: str, output_dir: str,
     ) -> None:
         now = _now()
-        self.runs.insert(RunRecord(
+        meta = dict(
             video_id=video_id, channel=channel, topic=topic,
             status="running", created_at=now, started_at=now,
             output_dir=output_dir, heartbeat_at=now,
-        ))
+        )
+        # Cache for self-healing FK violations.
+        self._run_meta[video_id] = meta
+        self.runs.insert(RunRecord(**meta))
 
     def run_completed(
         self, video_id: str, youtube_video_id: str | None = None,
@@ -68,10 +106,13 @@ class StateRecorder:
     # ---- Stages ----------------------------------------------------------
 
     def stage_started(self, video_id: str, name: str) -> None:
-        self.stages.upsert(StageRecord(
-            video_id=video_id, name=name, status="running",
-            started_at=_now(), progress=0.0,
-        ))
+        self._heal_and_retry(
+            lambda: self.stages.upsert(StageRecord(
+                video_id=video_id, name=name, status="running",
+                started_at=_now(), progress=0.0,
+            )),
+            video_id,
+        )
 
     def stage_progress(
         self, video_id: str, name: str, progress: float,
@@ -80,16 +121,22 @@ class StateRecorder:
         self.stages.update_progress(video_id, name, progress, message)
 
     def stage_completed(self, video_id: str, name: str) -> None:
-        self.stages.upsert(StageRecord(
-            video_id=video_id, name=name, status="completed",
-            finished_at=_now(), progress=1.0,
-        ))
+        self._heal_and_retry(
+            lambda: self.stages.upsert(StageRecord(
+                video_id=video_id, name=name, status="completed",
+                finished_at=_now(), progress=1.0,
+            )),
+            video_id,
+        )
 
     def stage_failed(self, video_id: str, name: str, reason: str) -> None:
-        self.stages.upsert(StageRecord(
-            video_id=video_id, name=name, status="failed",
-            finished_at=_now(),
-        ))
+        self._heal_and_retry(
+            lambda: self.stages.upsert(StageRecord(
+                video_id=video_id, name=name, status="failed",
+                finished_at=_now(),
+            )),
+            video_id,
+        )
         self.runs.update_status(
             video_id, status="failed",
             failed_stage=name, failure_reason=reason,
@@ -134,7 +181,12 @@ class StateRecorder:
     # ---- Reads (used by UI + tests) --------------------------------------
 
     def get_run(self, video_id: str) -> Optional[RunRecord]:
-        return self.runs.get(video_id)
+        rec = self.runs.get(video_id)
+        if rec is not None and video_id not in self._run_meta:
+            # Cache so a later FK self-heal can re-insert the row.
+            from dataclasses import asdict
+            self._run_meta[video_id] = asdict(rec)
+        return rec
 
     def list_stages(self, video_id: str) -> list[StageRecord]:
         return self.stages.list(video_id)
