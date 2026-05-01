@@ -23,6 +23,10 @@ class ElevenLabsConfig(BaseModel):
     model: str = "eleven_multilingual_v2"
     music_model: str = "music_v1"
     output_format: str = "mp3_44100_128"
+    # Per-request HTTP timeout. A hung TTS socket used to hold the worker
+    # for hours; with this set, individual requests fail fast and the
+    # studio's existing soft-retry/backoff path takes over.
+    tts_timeout_seconds: float = 90.0
 
 
 class OpenAIConfig(BaseModel):
@@ -30,6 +34,8 @@ class OpenAIConfig(BaseModel):
     model: str = "tts-1-hd"
     default_voice: str = "alloy"
     max_chunk_chars: int = 4096
+    # Per-request HTTP timeout — see ElevenLabsConfig.tts_timeout_seconds.
+    tts_timeout_seconds: float = 90.0
 
 
 class MusicConfig(BaseModel):
@@ -69,6 +75,11 @@ class UploadSchedule(BaseModel):
 
 class ChannelConfig(BaseModel):
     name: str
+    # Human-readable name shown in the dashboard, Slack alerts, and video
+    # descriptions. The YAML ``name`` stays as the stable internal id used
+    # for filenames, tokens, and DB rows. Falls back to a title-cased
+    # version of ``name`` if not set.
+    display_name: str = ""
     niche: str = ""
     target_audience: str = ""
     tone: str = "informative"
@@ -83,6 +94,9 @@ class ChannelConfig(BaseModel):
     youtube_channel_id: Optional[str] = None
     thumbnail_templates: List[str] = []
     reddit_sourcing: Optional[dict] = None
+    # Set to False to pause this channel — planner won't add new entries
+    # and the worker won't pick existing ones for production.
+    enabled: bool = True
 
 
 class StudioConfig(BaseModel):
@@ -92,6 +106,11 @@ class StudioConfig(BaseModel):
     planning_horizon_days: int = 10
     check_interval_hours: int = 4
     daily_cost_alert_usd: float = 50.0
+    # Hard daily cost ceiling. The worker stops starting new videos once the
+    # day's recorded spend (from the costs ledger) crosses this. Sits above
+    # the alert: alert fires first via Slack; if spend keeps climbing, this
+    # is the actual brake. Pre-revenue safety net, not a normal-day budget.
+    daily_cost_hard_limit_usd: float = 100.0
     archive_after_days: int = 30
 
 

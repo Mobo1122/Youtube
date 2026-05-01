@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import shutil
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
@@ -90,6 +91,35 @@ def _mark_stage(state: PipelineState, stage_name: str, status: StageStatus) -> N
     state.stages[stage_name] = status
 
 
+# ---- Helpers ----
+
+def _today_spend_usd() -> float:
+    """Sum of all costs recorded since UTC midnight today (live, includes
+    in-flight runs). Returns 0.0 if the costs table doesn't exist yet."""
+    from src.studio.repos import CostRepo
+
+    try:
+        conn = studio_db.connect(DB_PATH)
+    except Exception:
+        return 0.0
+    try:
+        return CostRepo(conn).sum_for_today()
+    except Exception:
+        # Table may not exist on a brand-new DB before migrations run.
+        return 0.0
+    finally:
+        conn.close()
+
+
+def _today_spend_exceeds_hard_limit(config: PipelineConfig) -> bool:
+    return _today_spend_usd() >= config.studio.daily_cost_hard_limit_usd
+
+
+# Per-process throttle for repeated alerts (e.g. cost kill switch trips).
+# Keyed by alert kind, value is unix epoch of last fire.
+_alert_state: dict[str, float] = {}
+
+
 # ---- Core Logic ----
 
 async def _do_planning(
@@ -140,7 +170,7 @@ async def _do_planning(
 async def _detect_stuck(
     calendar: ContentCalendar,
     notifier: SlackNotifier,
-    stuck_hours: float = 12.0,
+    stuck_hours: float = 2.0,
 ) -> None:
     """Mark entries stuck in 'generating' for too long as failed."""
     now = datetime.now(timezone.utc)
@@ -183,6 +213,28 @@ async def _produce_next(
     notifier: SlackNotifier,
 ) -> None:
     """Produce the next planned video with quality gating."""
+    # Hard cost kill switch. Reads the costs ledger directly so in-flight
+    # spend counts. Alert fires from _check_daily_cost; this is the brake.
+    if _today_spend_exceeds_hard_limit(config):
+        spent = _today_spend_usd()
+        logger.warning(
+            "Cost kill switch: $%.2f >= $%.2f (skipping production)",
+            spent, config.studio.daily_cost_hard_limit_usd,
+        )
+        now = time.time()
+        if now - _alert_state.get("cost_kill", 0.0) > 3600:
+            await notifier.notify("video_failed", {
+                "channel": "system",
+                "topic": "Cost kill switch tripped",
+                "error": (
+                    f"Daily spend ${spent:.2f} >= hard limit "
+                    f"${config.studio.daily_cost_hard_limit_usd:.2f}; "
+                    "production paused until UTC midnight."
+                ),
+            })
+            _alert_state["cost_kill"] = now
+        return
+
     # Check disk space
     disk = shutil.disk_usage(".")
     free_gb = disk.free / (1024 ** 3)

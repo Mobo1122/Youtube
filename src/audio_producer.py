@@ -30,16 +30,30 @@ class AudioProducer:
 
     def __init__(self, config: PipelineConfig, video_id: str | None = None) -> None:
         self.config = config
-        self.client = AsyncElevenLabs(api_key=config.elevenlabs.api_key)
+        self.client = AsyncElevenLabs(
+            api_key=config.elevenlabs.api_key,
+            timeout=config.elevenlabs.tts_timeout_seconds,
+        )
         # video_id is optional so stage-level CLI callers still work
         self.video_id = video_id
         self._use_openai = bool(config.openai.api_key)
         self.openai_client: Optional[AsyncOpenAI] = None
         if self._use_openai:
-            self.openai_client = AsyncOpenAI(api_key=config.openai.api_key)
+            self.openai_client = AsyncOpenAI(
+                api_key=config.openai.api_key,
+                timeout=config.openai.tts_timeout_seconds,
+            )
             logger.info("OpenAI TTS enabled (model=%s)", config.openai.model)
         else:
             logger.info("OpenAI TTS not configured; using ElevenLabs for TTS")
+        # Outer asyncio.wait_for cap. Belt-and-braces against SDKs that
+        # don't honor their own timeout on socket-level hangs. Set 30s
+        # above the SDK timeout so the SDK's typed exception wins when
+        # both fire on a real timeout.
+        self._tts_outer_timeout = max(
+            config.openai.tts_timeout_seconds,
+            config.elevenlabs.tts_timeout_seconds,
+        ) + 30.0
 
     async def produce(
         self, script: VideoScript, dirs: Dict[str, Path], channel: ChannelConfig
@@ -186,18 +200,19 @@ class AudioProducer:
         Returns:
             Raw audio bytes (MP3).
         """
-        audio_iter = self.client.text_to_speech.convert(
-            text=text,
-            voice_id=voice_id,
-            model_id=self.config.elevenlabs.model,
-            output_format=self.config.elevenlabs.output_format,
-        )
+        async def _do_call() -> bytes:
+            audio_iter = self.client.text_to_speech.convert(
+                text=text,
+                voice_id=voice_id,
+                model_id=self.config.elevenlabs.model,
+                output_format=self.config.elevenlabs.output_format,
+            )
+            chunks: List[bytes] = []
+            async for chunk in audio_iter:
+                chunks.append(chunk)
+            return b"".join(chunks)
 
-        chunks: List[bytes] = []
-        async for chunk in audio_iter:
-            chunks.append(chunk)
-
-        return b"".join(chunks)
+        return await asyncio.wait_for(_do_call(), timeout=self._tts_outer_timeout)
 
     async def _tts_openai(self, text: str, voice: str) -> bytes:
         """Convert text to speech using OpenAI TTS API.
@@ -242,13 +257,17 @@ class AudioProducer:
             Raw MP3 audio bytes.
         """
         assert self.openai_client is not None
-        response = await self.openai_client.audio.speech.create(
-            model=self.config.openai.model,
-            voice=voice,
-            input=text,
-            response_format="mp3",
-        )
-        return response.read()
+
+        async def _do_call() -> bytes:
+            response = await self.openai_client.audio.speech.create(
+                model=self.config.openai.model,
+                voice=voice,
+                input=text,
+                response_format="mp3",
+            )
+            return response.read()
+
+        return await asyncio.wait_for(_do_call(), timeout=self._tts_outer_timeout)
 
     async def preflight(self) -> None:
         """Verify the configured TTS provider can actually accept work.

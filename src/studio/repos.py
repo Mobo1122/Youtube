@@ -224,6 +224,22 @@ class CostRepo:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def sum_for_today(self) -> float:
+        """Sum of all costs recorded since UTC midnight today.
+
+        Reads the costs ledger directly (not the calendar), so in-flight
+        spend on a still-running video is included — important for the
+        cost kill switch, which must brake before a runaway video finishes.
+        """
+        row = self._conn.execute(
+            """
+            SELECT COALESCE(SUM(cost_usd), 0.0)
+            FROM costs
+            WHERE strftime('%Y-%m-%d', occurred_at, 'unixepoch') = date('now')
+            """
+        ).fetchone()
+        return float(row[0])
+
 
 # ---- Gates --------------------------------------------------------------
 
