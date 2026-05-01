@@ -163,15 +163,15 @@ class TestRunCommandCallsAllStages:
     """test_run_command_calls_all_stages -- mock each module, verify the pipeline chains them in order."""
 
     @patch("src.pipeline.ThumbnailGenerator")
-    @patch("src.pipeline.VideoAssembler")
-    @patch("src.pipeline.VideoGenerator")
-    @patch("src.pipeline.AudioProducer")
+    @patch("src.runner.VideoAssembler")
+    @patch("src.runner.VideoGenerator")
+    @patch("src.runner.AudioProducer")
     @patch("src.pipeline.ScriptGenerator")
     @patch("src.pipeline.load_channel_config")
     @patch("src.pipeline.load_config")
     @patch("src.pipeline.generate_video_id", return_value="20260101_000000_abc123")
     @patch("src.pipeline.ensure_output_dirs")
-    @patch("src.pipeline.save_pipeline_state")
+    @patch("src.runner.save_pipeline_state")
     @patch("src.pipeline.load_pipeline_state", return_value=None)
     def test_run_command_calls_all_stages(
         self,
@@ -267,15 +267,15 @@ class TestResumeSkipsCompletedStages:
     """test_resume_skips_completed_stages -- set stages in PipelineState, verify completed stages are skipped."""
 
     @patch("src.pipeline.ThumbnailGenerator")
-    @patch("src.pipeline.VideoAssembler")
-    @patch("src.pipeline.VideoGenerator")
-    @patch("src.pipeline.AudioProducer")
+    @patch("src.runner.VideoAssembler")
+    @patch("src.runner.VideoGenerator")
+    @patch("src.runner.AudioProducer")
     @patch("src.pipeline.ScriptGenerator")
     @patch("src.pipeline.load_channel_config")
     @patch("src.pipeline.load_config")
     @patch("src.pipeline.generate_video_id", return_value="20260101_000000_abc123")
     @patch("src.pipeline.ensure_output_dirs")
-    @patch("src.pipeline.save_pipeline_state")
+    @patch("src.runner.save_pipeline_state")
     @patch("src.pipeline.load_pipeline_state")
     def test_resume_skips_completed_stages(
         self,
@@ -423,15 +423,15 @@ class TestRunCommandPrintsCostSummary:
     """Verify that the run command prints a cost summary at the end."""
 
     @patch("src.pipeline.ThumbnailGenerator")
-    @patch("src.pipeline.VideoAssembler")
-    @patch("src.pipeline.VideoGenerator")
-    @patch("src.pipeline.AudioProducer")
+    @patch("src.runner.VideoAssembler")
+    @patch("src.runner.VideoGenerator")
+    @patch("src.runner.AudioProducer")
     @patch("src.pipeline.ScriptGenerator")
     @patch("src.pipeline.load_channel_config")
     @patch("src.pipeline.load_config")
     @patch("src.pipeline.generate_video_id", return_value="20260101_000000_abc123")
     @patch("src.pipeline.ensure_output_dirs")
-    @patch("src.pipeline.save_pipeline_state")
+    @patch("src.runner.save_pipeline_state")
     @patch("src.pipeline.load_pipeline_state", return_value=None)
     def test_run_prints_cost_summary(
         self,
@@ -511,15 +511,15 @@ class TestBatchCommand:
     """Verify the batch command reads topics from CSV and runs multiple pipelines."""
 
     @patch("src.pipeline.ThumbnailGenerator")
-    @patch("src.pipeline.VideoAssembler")
-    @patch("src.pipeline.VideoGenerator")
-    @patch("src.pipeline.AudioProducer")
+    @patch("src.runner.VideoAssembler")
+    @patch("src.runner.VideoGenerator")
+    @patch("src.runner.AudioProducer")
     @patch("src.pipeline.ScriptGenerator")
     @patch("src.pipeline.load_channel_config")
     @patch("src.pipeline.load_config")
     @patch("src.pipeline.generate_video_id", return_value="20260101_000000_abc123")
     @patch("src.pipeline.ensure_output_dirs")
-    @patch("src.pipeline.save_pipeline_state")
+    @patch("src.runner.save_pipeline_state")
     @patch("src.pipeline.load_pipeline_state", return_value=None)
     def test_batch_reads_csv(
         self,
@@ -603,15 +603,15 @@ class TestBatchCommandJson:
     """Verify the batch command also handles JSON topic files."""
 
     @patch("src.pipeline.ThumbnailGenerator")
-    @patch("src.pipeline.VideoAssembler")
-    @patch("src.pipeline.VideoGenerator")
-    @patch("src.pipeline.AudioProducer")
+    @patch("src.runner.VideoAssembler")
+    @patch("src.runner.VideoGenerator")
+    @patch("src.runner.AudioProducer")
     @patch("src.pipeline.ScriptGenerator")
     @patch("src.pipeline.load_channel_config")
     @patch("src.pipeline.load_config")
     @patch("src.pipeline.generate_video_id", return_value="20260101_000000_abc123")
     @patch("src.pipeline.ensure_output_dirs")
-    @patch("src.pipeline.save_pipeline_state")
+    @patch("src.runner.save_pipeline_state")
     @patch("src.pipeline.load_pipeline_state", return_value=None)
     def test_batch_reads_json(
         self,
@@ -695,9 +695,9 @@ class TestStageCommand:
     """Verify the stage subcommand can run individual stages."""
 
     @patch("src.pipeline.ThumbnailGenerator")
-    @patch("src.pipeline.VideoAssembler")
-    @patch("src.pipeline.VideoGenerator")
-    @patch("src.pipeline.AudioProducer")
+    @patch("src.runner.VideoAssembler")
+    @patch("src.runner.VideoGenerator")
+    @patch("src.runner.AudioProducer")
     @patch("src.pipeline.ScriptGenerator")
     @patch("src.pipeline.load_channel_config")
     @patch("src.pipeline.load_config")
@@ -747,15 +747,15 @@ class TestRunWithUploadFlag:
 
     @patch("src.pipeline.YouTubeUploader")
     @patch("src.pipeline.ThumbnailGenerator")
-    @patch("src.pipeline.VideoAssembler")
-    @patch("src.pipeline.VideoGenerator")
-    @patch("src.pipeline.AudioProducer")
+    @patch("src.runner.VideoAssembler")
+    @patch("src.runner.VideoGenerator")
+    @patch("src.runner.AudioProducer")
     @patch("src.pipeline.ScriptGenerator")
     @patch("src.pipeline.load_channel_config")
     @patch("src.pipeline.load_config")
     @patch("src.pipeline.generate_video_id", return_value="20260101_000000_abc123")
     @patch("src.pipeline.ensure_output_dirs")
-    @patch("src.pipeline.save_pipeline_state")
+    @patch("src.runner.save_pipeline_state")
     @patch("src.pipeline.load_pipeline_state", return_value=None)
     def test_upload_flag_triggers_upload(
         self,

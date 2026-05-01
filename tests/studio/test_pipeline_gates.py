@@ -88,9 +88,9 @@ async def test_pipeline_pauses_at_script_gate_and_resumes_on_approve(
     with patch(
         "src.pipeline._wait_for_gate_decision", return_value="approve"
     ) as mock_gate, patch("src.pipeline.ScriptGenerator") as sg, patch(
-        "src.pipeline.AudioProducer"
-    ) as ap, patch("src.pipeline.VideoGenerator") as vg, patch(
-        "src.pipeline.VideoAssembler"
+        "src.runner.AudioProducer"
+    ) as ap, patch("src.runner.VideoGenerator") as vg, patch(
+        "src.runner.VideoAssembler"
     ) as va, patch("src.pipeline.ThumbnailGenerator") as tg:
         sg.return_value.generate_script = AsyncMock(return_value=script)
         sg.return_value.save_script = lambda s, p: None

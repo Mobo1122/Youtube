@@ -57,9 +57,9 @@ async def test_pipeline_run_records_full_lifecycle(tmp_path, monkeypatch):
     thumb = ThumbnailVariant(variant_index=0, path=tmp_path / "thumb.png")
 
     with patch("src.pipeline.ScriptGenerator") as sg, \
-         patch("src.pipeline.AudioProducer") as ap, \
-         patch("src.pipeline.VideoGenerator") as vg, \
-         patch("src.pipeline.VideoAssembler") as va, \
+         patch("src.runner.AudioProducer") as ap, \
+         patch("src.runner.VideoGenerator") as vg, \
+         patch("src.runner.VideoAssembler") as va, \
          patch("src.pipeline.ThumbnailGenerator") as tg:
         sg.return_value.generate_script = AsyncMock(return_value=script)
         sg.return_value.save_script = lambda s, p: None

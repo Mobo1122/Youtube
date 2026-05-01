@@ -15,7 +15,7 @@ import json
 import logging
 import shutil
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -66,15 +66,37 @@ TOKENS_DIR = Path("tokens")
 
 MIN_DISK_GB = 20
 
+# Production retry policy. Failures up to MAX_RETRIES leave the entry
+# ``planned`` with a backoff timestamp so the worker reuses any artifacts
+# already on disk via the resume path. After MAX_RETRIES we give up and
+# mark the entry ``failed``.
+MAX_RETRIES = 3
+_RETRY_BACKOFF_MIN = [10, 30, 120]  # minutes per attempt: 10m, 30m, 2h
+
+# Per-process throttle for repeated alerts (e.g. the worker polls every ~5s
+# but we want at most one Slack alert per hour for the same condition).
+_alert_state: dict[str, float] = {}
+
 
 def _load_all_channels() -> List[ChannelConfig]:
-    """Load all channel configs from the channels directory."""
+    """Load enabled channel configs from the channels directory.
+
+    Channels with ``enabled: false`` in their YAML are skipped entirely
+    — neither planning nor production picks them up. Use this to pause
+    a channel without deleting its config (e.g. ``reddit_sleep`` while
+    Reddit API access is pending).
+    """
     channels = []
     for path in sorted(CHANNELS_DIR.glob("*.yaml")):
         try:
-            channels.append(load_channel_config(path))
+            ch = load_channel_config(path)
         except Exception as e:
             logger.warning("Failed to load channel %s: %s", path.name, e)
+            continue
+        if not ch.enabled:
+            logger.info("Channel %s is disabled, skipping", ch.name)
+            continue
+        channels.append(ch)
     return channels
 
 
@@ -113,11 +135,6 @@ def _today_spend_usd() -> float:
 
 def _today_spend_exceeds_hard_limit(config: PipelineConfig) -> bool:
     return _today_spend_usd() >= config.studio.daily_cost_hard_limit_usd
-
-
-# Per-process throttle for repeated alerts (e.g. cost kill switch trips).
-# Keyed by alert kind, value is unix epoch of last fire.
-_alert_state: dict[str, float] = {}
 
 
 # ---- Core Logic ----
@@ -235,16 +252,21 @@ async def _produce_next(
             _alert_state["cost_kill"] = now
         return
 
-    # Check disk space
+    # Check disk space. The worker calls this every ~5s, so throttle the
+    # Slack alert to once per hour (cron only ran every 4h, so this never
+    # mattered before).
     disk = shutil.disk_usage(".")
     free_gb = disk.free / (1024 ** 3)
     if free_gb < MIN_DISK_GB:
         logger.warning("Low disk space: %.1f GB free (need %d GB)", free_gb, MIN_DISK_GB)
-        await notifier.notify("video_failed", {
-            "channel": "system",
-            "topic": "Disk space check",
-            "error": f"Only {free_gb:.1f} GB free, need {MIN_DISK_GB} GB",
-        })
+        now = time.time()
+        if now - _alert_state.get("disk_low", 0.0) > 3600:
+            await notifier.notify("video_failed", {
+                "channel": "system",
+                "topic": "Disk space check",
+                "error": f"Only {free_gb:.1f} GB free, need {MIN_DISK_GB} GB",
+            })
+            _alert_state["disk_low"] = now
         return
 
     entry = calendar.get_next_planned()
@@ -286,11 +308,42 @@ async def _produce_next(
         await _run_production(config, channel, entry, calendar, notifier)
     except Exception as e:
         logger.error("Production failed for %s: %s", entry.entry_id, e, exc_info=True)
-        calendar.update_entry(
-            entry.entry_id,
-            status="failed",
-            error_message=str(e)[:500],
-        )
+        # Refresh the entry from the calendar object — _run_production may
+        # have assigned a video_id and persisted state to disk; we want to
+        # keep that around so the next attempt resumes from where we stopped.
+        live_entry = calendar.get_entry(entry.entry_id) or entry
+        new_count = (live_entry.retry_count or 0) + 1
+
+        if new_count >= MAX_RETRIES:
+            logger.warning(
+                "Entry %s exceeded MAX_RETRIES=%d, marking failed",
+                entry.entry_id, MAX_RETRIES,
+            )
+            calendar.update_entry(
+                entry.entry_id,
+                status="failed",
+                retry_count=new_count,
+                error_message=str(e)[:500],
+            )
+        else:
+            # Soft retry: leave as planned, keep video_id (so resume kicks
+            # in next iteration), back off for a bit so we don't hot-loop
+            # on the same failing entry.
+            backoff_min = _RETRY_BACKOFF_MIN[min(new_count - 1, len(_RETRY_BACKOFF_MIN) - 1)]
+            retry_after = (
+                datetime.utcnow() + timedelta(minutes=backoff_min)
+            ).isoformat()
+            logger.info(
+                "Entry %s soft-failed (attempt %d/%d), retry_after=%s",
+                entry.entry_id, new_count, MAX_RETRIES, retry_after,
+            )
+            calendar.update_entry(
+                entry.entry_id,
+                status="planned",
+                retry_count=new_count,
+                retry_after=retry_after,
+                error_message=str(e)[:500],
+            )
         calendar.save(CALENDAR_PATH)
         # Mirror failure into the dashboard recorder, if a video_id was assigned.
         if entry.video_id:
@@ -337,6 +390,21 @@ async def _run_production(
     dirs = ensure_output_dirs(config.output_dir, entry.channel, video_id)
     root_dir = dirs["root"]
 
+    # Per-run log file — the dashboard's /api/runs/{video_id}/logs/stream
+    # endpoint tails this file. Without it the Live Log panel sits forever
+    # at "awaiting log output…". The handler is attached for the whole
+    # production and removed in finally so worker iterations don't leak
+    # handlers across runs.
+    from src.studio._paths import LOGS_DIR
+    run_log_dir = LOGS_DIR / entry.channel
+    run_log_dir.mkdir(parents=True, exist_ok=True)
+    run_log_path = run_log_dir / f"{video_id}.log"
+    run_log_handler = logging.FileHandler(run_log_path, mode="a", encoding="utf-8")
+    run_log_handler.setFormatter(logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    ))
+    logging.getLogger().addHandler(run_log_handler)
+
     # Resume support
     state = load_pipeline_state(root_dir)
     if state is not None:
@@ -364,6 +432,40 @@ async def _run_production(
     else:
         recorder.runs.update_status(video_id, status="running")
 
+    try:
+        await _run_production_body(
+            config, channel, entry, calendar, notifier,
+            video_id, dirs, root_dir, state, recorder,
+        )
+    finally:
+        logging.getLogger().removeHandler(run_log_handler)
+        run_log_handler.close()
+
+
+async def _run_production_body(
+    config: PipelineConfig,
+    channel: ChannelConfig,
+    entry: CalendarEntry,
+    calendar: ContentCalendar,
+    notifier: SlackNotifier,
+    video_id: str,
+    dirs,
+    root_dir,
+    state,
+    recorder,
+) -> None:
+    """The actual stage runner — split out so ``_run_production`` can wrap
+    it in the per-run-log try/finally without re-indenting hundreds of lines.
+
+    Delegates the 5-stage flow to :func:`src.runner.run_pipeline_stages` and
+    supplies studio-specific policy (quality-gated script gen, best-of-N
+    thumbnails, calendar quality-score writes) via hooks. Upload and final
+    calendar/recorder bookkeeping stay inline because they depend on
+    ``entry.scheduled_publish_date`` and the calendar API, neither of which
+    the runner knows about.
+    """
+    from src.runner import StageContext, run_pipeline_stages
+
     # Preflight: fail fast if the TTS provider is out of quota / misconfigured.
     # Skip if we're resuming past the audio stage.
     if not _stage_completed(state, "audio_production"):
@@ -375,161 +477,127 @@ async def _run_production(
             if _inspect.iscoroutine(_result):
                 await _result
 
-    # ---- Stage 1: Script Generation (with quality gate) ----
-    if not _stage_completed(state, "script_generation"):
-        logger.info("Stage 1/5: Script generation (quality-gated)...")
-        _mark_stage(state, "script_generation", StageStatus.RUNNING)
-        save_pipeline_state(state, root_dir)
-        recorder.stage_started(video_id, "script_generation")
+    # ---- Hooks: studio-specific policy -----------------------------------
 
-        if getattr(channel, "reddit_sourcing", None):
+    async def _produce_script(ctx, run_topic: str):
+        """Studio script policy: reddit-sourced channels skip the quality
+        gate (their content is sourced), every other channel goes through
+        ``generate_script_with_quality_gate`` which retries up to
+        ``quality_max_attempts``."""
+        if getattr(ctx.channel, "reddit_sourcing", None):
             from src.reddit_sourcer import RedditSourcer
             from src.reddit_script_generator import RedditScriptGenerator
 
             sourcer = RedditSourcer(
-                min_words=channel.reddit_sourcing.get("min_story_words", 200),
-                min_score=channel.reddit_sourcing.get("min_score", 50),
+                min_words=ctx.channel.reddit_sourcing.get("min_story_words", 200),
+                min_score=ctx.channel.reddit_sourcing.get("min_score", 50),
             )
             exclude_ids = RedditSourcer.load_used_post_ids(
-                config.output_dir, entry.channel,
+                ctx.config.output_dir, entry.channel,
             )
             stories = await sourcer.fetch_stories(
-                theme=entry.topic,
-                target_word_count=int(channel.video_length_minutes * 130),
+                theme=run_topic,
+                target_word_count=int(ctx.channel.video_length_minutes * 130),
                 exclude_ids=exclude_ids,
-                channel_config_subs=channel.reddit_sourcing,
+                channel_config_subs=ctx.channel.reddit_sourcing,
             )
-            sourcer.save_stories(stories, root_dir / "reddit_stories.json")
+            sourcer.save_stories(stories, ctx.root_dir / "reddit_stories.json")
 
-            reddit_gen = RedditScriptGenerator(config)
-            script = await reddit_gen.generate_reddit_script(stories, channel)
-            score = 0.8  # Reddit scripts skip quality gate (sourced content)
+            reddit_gen = RedditScriptGenerator(ctx.config)
+            script = await reddit_gen.generate_reddit_script(stories, ctx.channel)
+            score = 0.8
 
             new_ids = [s.post_id for s in stories]
-            RedditSourcer.save_used_post_ids(config.output_dir, entry.channel, new_ids)
+            RedditSourcer.save_used_post_ids(
+                ctx.config.output_dir, entry.channel, new_ids,
+            )
         else:
-            script, score, feedback = await generate_script_with_quality_gate(
-                config, channel, entry.topic,
-                max_attempts=config.studio.quality_max_attempts,
-                min_score=config.studio.quality_min_score,
+            script, score, _feedback = await generate_script_with_quality_gate(
+                ctx.config, ctx.channel, run_topic,
+                max_attempts=ctx.config.studio.quality_max_attempts,
+                min_score=ctx.config.studio.quality_min_score,
             )
 
-        ScriptGenerator(config).save_script(script, root_dir / "script.json")
-        state.script = script
-
-        # Record quality score
+        # Persist the quality score on the calendar entry so the dashboard
+        # has it before audio starts.
         calendar.update_entry(
             entry.entry_id,
             quality_scores=entry.quality_scores.model_copy(update={
                 "script_score": score,
-                "script_attempts": config.studio.quality_max_attempts,
+                "script_attempts": ctx.config.studio.quality_max_attempts,
             }),
         )
-
-        _mark_stage(state, "script_generation", StageStatus.COMPLETED)
-        save_pipeline_state(state, root_dir)
-        recorder.stage_completed(video_id, "script_generation")
         logger.info("Script generation complete (score=%.2f)", score)
+        return script
 
-    script = state.script
-    if script is None:
-        raise RuntimeError("No script available after stage 1")
-
-    # ---- Stage 2: Audio Production ----
-    if not _stage_completed(state, "audio_production"):
-        logger.info("Stage 2/5: Audio production...")
-        _mark_stage(state, "audio_production", StageStatus.RUNNING)
-        save_pipeline_state(state, root_dir)
-        recorder.stage_started(video_id, "audio_production")
-
-        audio_prod = AudioProducer(config, video_id=video_id)
-        audio = await audio_prod.produce(script, dirs, channel)
-        state.audio = audio
-
-        _mark_stage(state, "audio_production", StageStatus.COMPLETED)
-        save_pipeline_state(state, root_dir)
-        recorder.stage_completed(video_id, "audio_production")
-        logger.info("Audio production complete")
-
-    audio = state.audio
-    if audio is None:
-        raise RuntimeError("No audio available after stage 2")
-
-    # ---- Stage 3: Video Clip Generation ----
-    if not _stage_completed(state, "video_clip_generation"):
-        logger.info("Stage 3/5: Video clip generation...")
-        _mark_stage(state, "video_clip_generation", StageStatus.RUNNING)
-        save_pipeline_state(state, root_dir)
-        recorder.stage_started(video_id, "video_clip_generation")
-
-        video_gen = VideoGenerator(config)
-        clips = await video_gen.generate_all_clips(script, dirs)
-        state.video_clips = clips
-
-        _mark_stage(state, "video_clip_generation", StageStatus.COMPLETED)
-        save_pipeline_state(state, root_dir)
-        recorder.stage_completed(video_id, "video_clip_generation")
-        logger.info("Video clip generation complete")
-
-    clips = state.video_clips
-
-    # ---- Stage 4: Video Assembly ----
-    if not _stage_completed(state, "video_assembly"):
-        logger.info("Stage 4/5: Video assembly...")
-        _mark_stage(state, "video_assembly", StageStatus.RUNNING)
-        save_pipeline_state(state, root_dir)
-        recorder.stage_started(video_id, "video_assembly")
-
-        assembler = VideoAssembler(config)
-        video_assets = await assembler.assemble(clips, audio, dirs)
-        state.video_assets = video_assets
-
-        _mark_stage(state, "video_assembly", StageStatus.COMPLETED)
-        save_pipeline_state(state, root_dir)
-        recorder.stage_completed(video_id, "video_assembly")
-        logger.info("Video assembly complete")
-
-    # ---- Stage 5: Thumbnail Generation (with quality gate) ----
-    if not _stage_completed(state, "thumbnail_generation"):
-        logger.info("Stage 5/5: Thumbnail generation (quality-gated)...")
-        _mark_stage(state, "thumbnail_generation", StageStatus.RUNNING)
-        save_pipeline_state(state, root_dir)
-        recorder.stage_started(video_id, "thumbnail_generation")
-
-        best_thumbs = None
+    async def _produce_thumbs(ctx):
+        """Studio thumbnail policy: best-of-N across
+        ``quality_max_attempts``. Returns the highest-scoring batch."""
+        best_thumbs: list = []
         best_thumb_score = 0.0
+        last_attempt = 0
 
-        for attempt in range(1, config.studio.quality_max_attempts + 1):
-            thumb_gen = ThumbnailGenerator(config)
-            thumbnails = await thumb_gen.generate(script, dirs, channel)
+        for attempt in range(1, ctx.config.studio.quality_max_attempts + 1):
+            last_attempt = attempt
+            thumb_gen = ThumbnailGenerator(ctx.config)
+            thumbnails = await thumb_gen.generate(
+                ctx.state.script, ctx.dirs, ctx.channel,
+            )
             thumb_score, thumb_feedback = review_thumbnails(thumbnails)
 
-            if best_thumbs is None or thumb_score > best_thumb_score:
+            if not best_thumbs or thumb_score > best_thumb_score:
                 best_thumbs, best_thumb_score = thumbnails, thumb_score
 
-            if thumb_score >= config.studio.quality_min_score:
-                logger.info("Thumbnails passed on attempt %d (score=%.2f)", attempt, thumb_score)
+            if thumb_score >= ctx.config.studio.quality_min_score:
+                logger.info(
+                    "Thumbnails passed on attempt %d (score=%.2f)",
+                    attempt, thumb_score,
+                )
                 break
 
-            if attempt < config.studio.quality_max_attempts:
+            if attempt < ctx.config.studio.quality_max_attempts:
                 logger.info(
                     "Thumbnail attempt %d scored %.2f: %s — retrying",
                     attempt, thumb_score, thumb_feedback,
                 )
 
-        state.thumbnails = best_thumbs or []
         calendar.update_entry(
             entry.entry_id,
             quality_scores=entry.quality_scores.model_copy(update={
                 "thumbnail_score": best_thumb_score,
-                "thumbnail_attempts": attempt,
+                "thumbnail_attempts": last_attempt,
             }),
         )
+        logger.info(
+            "Thumbnail generation complete (score=%.2f)", best_thumb_score,
+        )
+        return best_thumbs
 
-        _mark_stage(state, "thumbnail_generation", StageStatus.COMPLETED)
-        save_pipeline_state(state, root_dir)
-        recorder.stage_completed(video_id, "thumbnail_generation")
-        logger.info("Thumbnail generation complete (score=%.2f)", best_thumb_score)
+    ctx = StageContext(
+        config=config,
+        channel=channel,
+        state=state,
+        dirs=dirs,
+        recorder=recorder,
+        root_dir=root_dir,
+        video_id=video_id,
+    )
+
+    await run_pipeline_stages(
+        ctx,
+        topic=entry.topic,
+        produce_script=_produce_script,
+        produce_thumbs=_produce_thumbs,
+        on_log=logger.info,
+    )
+
+    # Pull final assets back out of state for the upload block below.
+    script = state.script
+    audio = state.audio
+    if script is None:
+        raise RuntimeError("No script available after stage 1")
+    if audio is None:
+        raise RuntimeError("No audio available after stage 2")
 
     # ---- Upload to YouTube ----
     if not _stage_completed(state, "youtube_upload"):
@@ -572,13 +640,11 @@ async def _run_production(
         logger.info("Upload complete: %s", upload_result.url)
 
     # ---- Finalize ----
-    if state.upload_result is not None:
-        recorder.run_completed(
-            video_id, youtube_video_id=state.upload_result.video_id,
-        )
-    else:
-        recorder.run_completed(video_id)
-    recorder.close()
+    # Write the calendar's `scheduled` status BEFORE the recorder's
+    # run_completed so a worker crash between these two points can't
+    # leave a successful upload looking like a stuck `generating` row to
+    # the 2h stuck-detector (Step 1 of this hardening). Calendar truth
+    # wins; recorder catches up on the next iteration if needed.
     now = datetime.now(timezone.utc).isoformat()
     calendar.update_entry(
         entry.entry_id,
@@ -587,6 +653,14 @@ async def _run_production(
         completed_at=now,
     )
     calendar.save(CALENDAR_PATH)
+
+    if state.upload_result is not None:
+        recorder.run_completed(
+            video_id, youtube_video_id=state.upload_result.video_id,
+        )
+    else:
+        recorder.run_completed(video_id)
+    recorder.close()
 
     await notifier.notify("video_completed", {
         "channel": entry.channel,
@@ -623,7 +697,26 @@ async def _cleanup_calendar(
     config: PipelineConfig,
     calendar: ContentCalendar,
 ) -> None:
-    """Archive old entries and check daily cost."""
+    """Archive old entries, expire stale plans, and prepare for cost check."""
+    # Mark stale planned entries as skipped before archiving — otherwise
+    # an entry whose publish date passed days ago will sit at the top of
+    # the planned queue indefinitely (sort-by-date) and the worker will
+    # keep producing it instead of newer slots.
+    now_iso = datetime.utcnow().isoformat()
+    stale_cutoff = (datetime.utcnow() - timedelta(days=2)).isoformat()
+    skipped_count = 0
+    for e in calendar.entries:
+        if e.status == "planned" and e.scheduled_publish_date < stale_cutoff:
+            e.status = "skipped"
+            e.error_message = (
+                f"missed scheduled slot ({e.scheduled_publish_date[:10]} "
+                f"is more than 2 days past)"
+            )
+            e.completed_at = now_iso
+            skipped_count += 1
+    if skipped_count:
+        logger.info("Marked %d stale planned entries as skipped", skipped_count)
+
     # Archive completed entries older than threshold
     archived = calendar.archive_old_entries(config.studio.archive_after_days)
     if archived:
@@ -638,8 +731,10 @@ async def _cleanup_calendar(
         existing.extend([e.model_dump() for e in archived])
         history_path.write_text(json.dumps(existing, indent=2, default=str))
         logger.info("Archived %d old calendar entries", len(archived))
-        # Destructive save — without merge=False, the merge logic would
-        # re-introduce the entries we just archived.
+
+    # Always save (merge=False) so skipped/archived state isn't undone by
+    # a stale in-memory copy from another writer.
+    if skipped_count or archived:
         calendar.save(CALENDAR_PATH, merge=False)
 
 
@@ -678,6 +773,106 @@ async def _run_check(config: PipelineConfig) -> None:
     await _maybe_send_digest(calendar, notifier)
 
 
+# Heartbeat threshold for declaring a "running" DB row orphaned.
+# The pipeline ticks heartbeats between stages, but a long Anthropic call
+# inside a stage can run 90+ seconds without one — pick a threshold that
+# absorbs that without false-positives. 10 minutes is conservative; if a
+# stage genuinely hangs for 10m the user sees a stuck card and can act.
+_HEARTBEAT_ORPHAN_THRESHOLD_S = 600
+
+
+def _reconcile_orphan_runs() -> None:
+    """Mark DB ``runs`` rows whose heartbeat is too stale as failed.
+
+    The action_watcher daemon used to do this in the cron-era setup but
+    isn't part of the worker entrypoint, so we run it inline. Without
+    this, killed/orphaned containers leave perpetual ``running`` rows
+    that confuse the dashboard.
+    """
+    try:
+        import sqlite3
+        from src.studio._paths import DB_PATH as _DB_PATH
+
+        now = int(time.time())
+        cutoff = now - _HEARTBEAT_ORPHAN_THRESHOLD_S
+        conn = sqlite3.connect(_DB_PATH)
+        try:
+            n = conn.execute(
+                """UPDATE runs
+                   SET status = 'failed',
+                       failure_reason = 'heartbeat orphan (worker auto-cleanup)',
+                       finished_at = ?
+                   WHERE status = 'running'
+                     AND (heartbeat_at IS NULL OR heartbeat_at < ?)""",
+                (now, cutoff),
+            ).rowcount
+            conn.commit()
+            if n:
+                logger.warning("Reconciled %d orphan running rows", n)
+        finally:
+            conn.close()
+    except Exception:
+        logger.exception("Failed to reconcile orphan runs")
+
+
+async def _run_worker(config: PipelineConfig) -> None:
+    """Continuous worker — replaces cron.
+
+    Drains the planned queue as fast as `_produce_next` can run them,
+    sleeping briefly between iterations and longer when the queue is
+    empty. Periodic maintenance (cleanup, planning, digest) runs on
+    its own time-based cadence rather than every iteration.
+    """
+    notifier = SlackNotifier(config.studio.slack_webhook_url)
+    last_planning = 0.0
+    last_cleanup = 0.0
+    last_digest_check = 0.0
+    last_heartbeat_check = 0.0
+
+    logger.info("Worker started")
+
+    while True:
+        try:
+            calendar = ContentCalendar.load(CALENDAR_PATH)
+            channels = _load_all_channels()
+            now = time.time()
+
+            if now - last_cleanup > 3600:  # hourly
+                await _cleanup_calendar(config, calendar)
+                last_cleanup = now
+
+            if now - last_planning > 24 * 3600:  # daily
+                await _do_planning(config, calendar, channels, notifier)
+                last_planning = now
+
+            if now - last_heartbeat_check > 60:  # every minute
+                _reconcile_orphan_runs()
+                last_heartbeat_check = now
+
+            await _detect_stuck(calendar, notifier)
+            await _check_daily_cost(config, calendar, notifier)
+
+            if now - last_digest_check > 3600:  # hourly check (gated to Sunday)
+                await _maybe_send_digest(calendar, notifier)
+                last_digest_check = now
+
+            entry = calendar.get_next_planned()
+            if entry is None:
+                logger.debug("Queue empty, sleeping 60s")
+                await asyncio.sleep(60)
+                continue
+
+            await _produce_next(config, calendar, channels, notifier)
+            # Brief gap so we don't immediately bang on a freshly-failed entry.
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            logger.info("Worker cancelled, exiting")
+            raise
+        except Exception:
+            logger.exception("Worker iteration failed; sleeping 60s before retry")
+            await asyncio.sleep(60)
+
+
 # ---- CLI ----
 
 @click.group("ytstudio")
@@ -701,6 +896,26 @@ def check():
         asyncio.run(_run_check(config))
     except Exception as e:
         logger.error("Studio check failed: %s", e, exc_info=True)
+        click.echo(f"Error: {e}")
+    finally:
+        lock.release()
+
+
+@studio_cli.command()
+def worker():
+    """Run the studio worker (continuous queue drainer; replaces cron)."""
+    config = load_config(CONFIG_PATH)
+    setup_logging(config.log_level)
+
+    lock = StudioLock(LOCK_PATH)
+    if not lock.acquire():
+        click.echo("Another studio instance is running. Exiting.")
+        return
+
+    try:
+        asyncio.run(_run_worker(config))
+    except Exception as e:
+        logger.error("Studio worker failed: %s", e, exc_info=True)
         click.echo(f"Error: {e}")
     finally:
         lock.release()
