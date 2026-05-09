@@ -124,7 +124,12 @@ def test_heartbeat_heals_missing_parent(recorder, caplog):
     assert row is not None
     assert row["heartbeat_at"] is not None
     assert row["status"] == "running"
-    assert any("re-creating runs row" in r.message for r in caplog.records)
+    assert any(
+        r.levelno == logging.WARNING
+        and r.name == "src.studio.recorder"
+        and "re-creating runs row" in r.message
+        for r in caplog.records
+    )
 
 
 def test_run_completed_heals_missing_parent(recorder, caplog):
@@ -141,7 +146,12 @@ def test_run_completed_heals_missing_parent(recorder, caplog):
     assert run.status == "completed"
     assert run.finished_at is not None
     assert run.youtube_video_id == "yt_xyz"
-    assert any("re-creating runs row" in r.message for r in caplog.records)
+    assert any(
+        r.levelno == logging.WARNING
+        and r.name == "src.studio.recorder"
+        and "re-creating runs row" in r.message
+        for r in caplog.records
+    )
 
 
 def test_update_status_heals_missing_parent(recorder, caplog):
@@ -158,4 +168,9 @@ def test_update_status_heals_missing_parent(recorder, caplog):
     assert run.status == "cancelled"
     assert run.failure_reason == "user cancelled"
     assert run.finished_at is not None
-    assert any("re-creating runs row" in r.message for r in caplog.records)
+    assert any(
+        r.levelno == logging.WARNING
+        and r.name == "src.studio.recorder"
+        and "re-creating runs row" in r.message
+        for r in caplog.records
+    )

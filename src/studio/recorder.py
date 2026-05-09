@@ -96,7 +96,19 @@ class StateRecorder:
         except sqlite3.IntegrityError:
             # Row appeared between op() and insert — fine, just retry.
             pass
-        op()
+        if op() == 0:
+            # Pathological: row exists post-insert but UPDATE still no-ops.
+            # Surface loudly so we don't silently swallow data loss.
+            logger.error(
+                "Recorder UPDATE still no-op for %s after re-insert — "
+                "possible video_id mismatch or concurrent delete",
+                video_id,
+            )
+
+    # TODO(self-heal): gate_blocked / gate_unblocked (update_gate) and the
+    # `UPDATE runs SET total_cost_usd` inside CostRepo.record are also
+    # silent-noop-prone on a missing parent row. Wrap them with
+    # _heal_silent_noop next time we touch the recorder.
 
     # ---- Run lifecycle ---------------------------------------------------
 
