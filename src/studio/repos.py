@@ -83,8 +83,8 @@ class RunRepo:
         failed_stage: Optional[str] = None,
         failure_reason: Optional[str] = None,
         finished_at: Optional[int] = None,
-    ) -> None:
-        self._conn.execute(
+    ) -> int:
+        cur = self._conn.execute(
             """
             UPDATE runs SET status = ?,
                             failed_stage = COALESCE(?, failed_stage),
@@ -94,12 +94,14 @@ class RunRepo:
             """,
             (status, failed_stage, failure_reason, finished_at, video_id),
         )
+        return cur.rowcount
 
-    def update_heartbeat(self, video_id: str, timestamp: int) -> None:
-        self._conn.execute(
+    def update_heartbeat(self, video_id: str, timestamp: int) -> int:
+        cur = self._conn.execute(
             "UPDATE runs SET heartbeat_at = ? WHERE video_id = ?",
             (timestamp, video_id),
         )
+        return cur.rowcount
 
     def update_gate(self, video_id: str, gate: Optional[str]) -> None:
         self._conn.execute(

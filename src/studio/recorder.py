@@ -71,6 +71,33 @@ class StateRecorder:
                 pass
             op()
 
+    def _heal_silent_noop(
+        self, op: Callable[[], int], video_id: str,
+    ) -> None:
+        """Run `op()` (returns rowcount). If `rowcount == 0`, attempt to
+        re-insert the runs row from cache and retry once. Useful for
+        UPDATEs that would otherwise silently no-op when the parent row
+        was deleted out from under us — SQLite's UPDATE-with-no-match is
+        silent (no FK error) so `_heal_and_retry` doesn't catch this.
+        """
+        rowcount = op()
+        if rowcount > 0:
+            return
+        meta = self._run_meta.get(video_id)
+        if meta is None:
+            # Nothing to heal with — let the no-op stand.
+            return
+        logger.warning(
+            "Recorder UPDATE no-op for %s — re-creating runs row from "
+            "cached metadata and retrying", video_id,
+        )
+        try:
+            self.runs.insert(RunRecord(**meta))
+        except sqlite3.IntegrityError:
+            # Row appeared between op() and insert — fine, just retry.
+            pass
+        op()
+
     # ---- Run lifecycle ---------------------------------------------------
 
     def run_started(
@@ -90,17 +117,28 @@ class StateRecorder:
         self, video_id: str, youtube_video_id: str | None = None,
     ) -> None:
         now = _now()
-        self.runs.update_status(video_id, status="completed", finished_at=now)
+        self._heal_silent_noop(
+            lambda: self.runs.update_status(
+                video_id, status="completed", finished_at=now,
+            ),
+            video_id,
+        )
         if youtube_video_id:
-            self._conn.execute(
-                "UPDATE runs SET youtube_video_id = ? WHERE video_id = ?",
-                (youtube_video_id, video_id),
+            self._heal_silent_noop(
+                lambda: self._conn.execute(
+                    "UPDATE runs SET youtube_video_id = ? WHERE video_id = ?",
+                    (youtube_video_id, video_id),
+                ).rowcount,
+                video_id,
             )
 
     def run_cancelled(self, video_id: str, reason: str = "cancelled") -> None:
-        self.runs.update_status(
-            video_id, status="cancelled",
-            failure_reason=reason, finished_at=_now(),
+        self._heal_silent_noop(
+            lambda: self.runs.update_status(
+                video_id, status="cancelled",
+                failure_reason=reason, finished_at=_now(),
+            ),
+            video_id,
         )
 
     # ---- Stages ----------------------------------------------------------
@@ -137,10 +175,13 @@ class StateRecorder:
             )),
             video_id,
         )
-        self.runs.update_status(
-            video_id, status="failed",
-            failed_stage=name, failure_reason=reason,
-            finished_at=_now(),
+        self._heal_silent_noop(
+            lambda: self.runs.update_status(
+                video_id, status="failed",
+                failed_stage=name, failure_reason=reason,
+                finished_at=_now(),
+            ),
+            video_id,
         )
 
     # ---- Costs -----------------------------------------------------------
@@ -176,7 +217,10 @@ class StateRecorder:
     # ---- Heartbeat -------------------------------------------------------
 
     def heartbeat(self, video_id: str) -> None:
-        self.runs.update_heartbeat(video_id, _now())
+        self._heal_silent_noop(
+            lambda: self.runs.update_heartbeat(video_id, _now()),
+            video_id,
+        )
 
     # ---- Reads (used by UI + tests) --------------------------------------
 

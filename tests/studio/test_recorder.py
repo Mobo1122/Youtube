@@ -103,3 +103,59 @@ def test_run_cancelled(recorder):
     assert run.status == "cancelled"
     assert run.failure_reason == "user cancelled"
     assert run.finished_at is not None
+
+
+# ---- Self-heal for silent UPDATE no-ops on missing parent rows ----------
+
+def test_heartbeat_heals_missing_parent(recorder, caplog):
+    import logging
+    recorder.run_started(video_id="v", channel="c", topic="t", output_dir="x")
+    # Simulate the runs row being deleted out from under us mid-flight.
+    recorder._conn.execute("DELETE FROM runs WHERE video_id = ?", ("v",))
+    assert recorder.runs.get("v") is None  # sanity
+
+    with caplog.at_level(logging.WARNING):
+        recorder.heartbeat("v")
+
+    row = recorder._conn.execute(
+        "SELECT video_id, heartbeat_at, status FROM runs WHERE video_id = ?",
+        ("v",),
+    ).fetchone()
+    assert row is not None
+    assert row["heartbeat_at"] is not None
+    assert row["status"] == "running"
+    assert any("re-creating runs row" in r.message for r in caplog.records)
+
+
+def test_run_completed_heals_missing_parent(recorder, caplog):
+    import logging
+    recorder.run_started(video_id="v", channel="c", topic="t", output_dir="x")
+    recorder._conn.execute("DELETE FROM runs WHERE video_id = ?", ("v",))
+    assert recorder.runs.get("v") is None  # sanity
+
+    with caplog.at_level(logging.WARNING):
+        recorder.run_completed("v", youtube_video_id="yt_xyz")
+
+    run = recorder.get_run("v")
+    assert run is not None
+    assert run.status == "completed"
+    assert run.finished_at is not None
+    assert run.youtube_video_id == "yt_xyz"
+    assert any("re-creating runs row" in r.message for r in caplog.records)
+
+
+def test_update_status_heals_missing_parent(recorder, caplog):
+    import logging
+    recorder.run_started(video_id="v", channel="c", topic="t", output_dir="x")
+    recorder._conn.execute("DELETE FROM runs WHERE video_id = ?", ("v",))
+    assert recorder.runs.get("v") is None  # sanity
+
+    with caplog.at_level(logging.WARNING):
+        recorder.run_cancelled("v", reason="user cancelled")
+
+    run = recorder.get_run("v")
+    assert run is not None
+    assert run.status == "cancelled"
+    assert run.failure_reason == "user cancelled"
+    assert run.finished_at is not None
+    assert any("re-creating runs row" in r.message for r in caplog.records)
