@@ -249,11 +249,8 @@ async def run_pipeline_stages(
         save_pipeline_state(ctx.state, ctx.root_dir)
         return ctx.state
     finally:
-        # Heartbeat teardown is isolated from any user exception flow:
-        # cancellation must not be swallowed by the user's except blocks,
-        # and a broken heartbeat must not mask the original failure.
-        try:
-            heartbeat_task.cancel()
-            await asyncio.gather(heartbeat_task, return_exceptions=True)
-        except Exception:
-            logger.exception("heartbeat task teardown failed")
+        # Heartbeat teardown: cancel() doesn't raise, and gather(...,
+        # return_exceptions=True) swallows everything — so no try/except is
+        # needed here.
+        heartbeat_task.cancel()
+        await asyncio.gather(heartbeat_task, return_exceptions=True)

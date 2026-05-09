@@ -583,11 +583,18 @@ async def _run_production_body(
         video_id=video_id,
     )
 
+    def _cancel_check() -> None:
+        from src.studio import actions as _actions
+        from src.runner import PipelineCancelled
+        if _actions.consume_cancel(video_id):
+            raise PipelineCancelled()
+
     await run_pipeline_stages(
         ctx,
         topic=entry.topic,
         produce_script=_produce_script,
         produce_thumbs=_produce_thumbs,
+        cancel_check=_cancel_check,
         on_log=logger.info,
     )
 

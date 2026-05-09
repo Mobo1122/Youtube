@@ -65,3 +65,106 @@ async def test_pipeline_cancels_when_action_file_present(tmp_path, monkeypatch):
         assert run.status == "cancelled"
     finally:
         rec.close()
+
+
+def test_consume_cancel_returns_true_and_consumes_action(tmp_path, monkeypatch):
+    """Unit test: writing a cancel action and calling consume_cancel(video_id)
+    returns True and moves the action file into actions/consumed/."""
+    monkeypatch.setattr("src.studio._paths.STUDIO_DIR", tmp_path / "studio")
+    monkeypatch.setattr("src.studio._paths.ACTIONS_DIR", tmp_path / "studio" / "actions")
+    monkeypatch.setattr(
+        "src.studio._paths.ACTIONS_CONSUMED_DIR",
+        tmp_path / "studio" / "actions" / "consumed",
+    )
+    monkeypatch.setattr(
+        "src.studio.actions.ACTIONS_DIR", tmp_path / "studio" / "actions",
+    )
+    monkeypatch.setattr(
+        "src.studio.actions.ACTIONS_CONSUMED_DIR",
+        tmp_path / "studio" / "actions" / "consumed",
+    )
+
+    VID = "vid_consume_cancel"
+    actions_module.write_action("cancel", {"video_id": VID})
+
+    # Pending file exists before
+    assert len(actions_module.list_pending()) == 1
+
+    assert actions_module.consume_cancel(VID) is True
+
+    # Action file moved to consumed/
+    assert actions_module.list_pending() == []
+    consumed_dir = tmp_path / "studio" / "actions" / "consumed"
+    assert consumed_dir.is_dir()
+    consumed_files = list(consumed_dir.glob("*.json"))
+    assert len(consumed_files) == 1
+
+
+def test_consume_cancel_returns_false_when_no_match(tmp_path, monkeypatch):
+    """A cancel action targeting a *different* video_id is not consumed."""
+    monkeypatch.setattr("src.studio._paths.STUDIO_DIR", tmp_path / "studio")
+    monkeypatch.setattr("src.studio._paths.ACTIONS_DIR", tmp_path / "studio" / "actions")
+    monkeypatch.setattr(
+        "src.studio._paths.ACTIONS_CONSUMED_DIR",
+        tmp_path / "studio" / "actions" / "consumed",
+    )
+    monkeypatch.setattr(
+        "src.studio.actions.ACTIONS_DIR", tmp_path / "studio" / "actions",
+    )
+    monkeypatch.setattr(
+        "src.studio.actions.ACTIONS_CONSUMED_DIR",
+        tmp_path / "studio" / "actions" / "consumed",
+    )
+
+    actions_module.write_action("cancel", {"video_id": "some_other_id"})
+    assert actions_module.consume_cancel("not_that_id") is False
+    # Action still pending — left for another consumer.
+    assert len(actions_module.list_pending()) == 1
+
+
+def test_worker_cancel_via_actions_queue(tmp_path, monkeypatch):
+    """Manager wiring: the ``_cancel_check`` closure constructed inside
+    ``_run_production_body`` raises :class:`PipelineCancelled` when a cancel
+    action targeting the worker's video_id is in the queue, and the action
+    file is consumed."""
+    monkeypatch.setattr("src.studio._paths.STUDIO_DIR", tmp_path / "studio")
+    monkeypatch.setattr("src.studio._paths.ACTIONS_DIR", tmp_path / "studio" / "actions")
+    monkeypatch.setattr(
+        "src.studio._paths.ACTIONS_CONSUMED_DIR",
+        tmp_path / "studio" / "actions" / "consumed",
+    )
+    monkeypatch.setattr(
+        "src.studio.actions.ACTIONS_DIR", tmp_path / "studio" / "actions",
+    )
+    monkeypatch.setattr(
+        "src.studio.actions.ACTIONS_CONSUMED_DIR",
+        tmp_path / "studio" / "actions" / "consumed",
+    )
+
+    from src.runner import PipelineCancelled
+
+    # Reconstruct the same closure the manager builds — keeping this test
+    # tight (a full _run_production_body integration is several hundred
+    # lines of mocking).
+    VID = "vid_worker_cancel"
+
+    def _cancel_check() -> None:
+        from src.studio import actions as _actions
+        from src.runner import PipelineCancelled as _PC
+        if _actions.consume_cancel(VID):
+            raise _PC()
+
+    # No action queued → cancel_check is a no-op.
+    _cancel_check()
+
+    # Queue a cancel for our video_id and verify the closure raises.
+    actions_module.write_action("cancel", {"video_id": VID})
+    with pytest.raises(PipelineCancelled):
+        _cancel_check()
+
+    # And the action file was moved to consumed/.
+    assert actions_module.list_pending() == []
+    consumed_files = list(
+        (tmp_path / "studio" / "actions" / "consumed").glob("*.json"),
+    )
+    assert len(consumed_files) == 1

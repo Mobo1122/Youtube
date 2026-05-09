@@ -8,6 +8,7 @@ Filename convention: {unix_ms}-{action_type}-{uuid}.json
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 import uuid
@@ -15,6 +16,8 @@ from pathlib import Path
 from typing import Optional
 
 from src.studio._paths import ACTIONS_DIR, ACTIONS_CONSUMED_DIR, ensure_studio_dirs
+
+logger = logging.getLogger(__name__)
 
 
 def write_action(action_type: str, payload: dict) -> tuple[int, Path]:
@@ -48,6 +51,28 @@ def list_pending() -> list[Path]:
 
 def read_action(path: Path) -> dict:
     return json.loads(path.read_text())
+
+
+def consume_cancel(video_id: str) -> bool:
+    """Return True iff a pending cancel-action targets this video_id;
+    consume the action when matched. Side-effect-only; no exceptions.
+
+    Non-matching cancel actions (different video_id) and non-cancel actions
+    are left in place for other consumers.
+    """
+    for path in list_pending():
+        try:
+            data = read_action(path)
+        except Exception:
+            logger.exception(f"failed to read action file {path}")
+            continue
+        if data.get("action_type") != "cancel":
+            continue
+        if data.get("payload", {}).get("video_id") != video_id:
+            continue
+        mark_consumed(path, result="cancelled")
+        return True
+    return False
 
 
 def mark_consumed(path: Path, result: str, error: Optional[str] = None) -> Path:

@@ -99,23 +99,11 @@ def _mark_calendar_entry_done(
 def _check_for_cancel(video_id: str) -> bool:
     """Return True if a cancel action targeting this video_id is pending.
 
-    Consumes the action file when it matches. Non-matching cancel actions are
-    left in place for other runs to pick up.
+    Thin delegate to :func:`src.studio.actions.consume_cancel` — kept for
+    callers (and tests) that import this name directly.
     """
     from src.studio import actions as actions_module
-    for path in actions_module.list_pending():
-        try:
-            data = actions_module.read_action(path)
-        except Exception:
-            logger.exception(f"failed to read action file {path}")
-            continue
-        if data.get("action_type") != "cancel":
-            continue
-        if data.get("payload", {}).get("video_id") != video_id:
-            continue
-        actions_module.mark_consumed(path, result="cancelled")
-        return True
-    return False
+    return actions_module.consume_cancel(video_id)
 
 
 def _wait_for_gate_decision(

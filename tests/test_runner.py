@@ -10,6 +10,7 @@ Covers:
 """
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -400,8 +401,6 @@ async def test_on_log_emits_skip_message_on_resume(context, stub_producers):
 # These tests verify it ticks during a slow stage, gets cancelled cleanly on
 # completion, and gets cancelled cleanly on exception (without masking the
 # original error).
-
-import asyncio  # noqa: E402  (local to this section for clarity)
 
 
 def _mock_recorder_context(tmp_path: Path) -> StageContext:
