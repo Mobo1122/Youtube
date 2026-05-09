@@ -105,6 +105,101 @@ def _channel_has_token(channel: ChannelConfig) -> bool:
     return (TOKENS_DIR / f"{channel.name}.json").exists()
 
 
+# Files to KEEP after a successful upload — everything else under the
+# run dir is intermediate (clips, audio segments, assembled.mp4, concat.mp4,
+# duration_fixed.mp4, mixed.mp4, shorts.mp4, …). An allowlist is more
+# robust than a denylist because the assembler keeps adding new
+# intermediate file types (e.g. shorts.mp4 was added later) and a
+# denylist silently drifts: the purge runs but frees nothing.
+#
+# Kept files are tiny — useful for audit + cheap to re-render scripts /
+# re-upload the chosen thumbnail without re-paying Anthropic / FAL.
+_KEEP_PATHS = (
+    "metadata.json",
+    "script.json",
+)
+_KEEP_DIRS = (
+    "thumbnails",      # 4-5 small images, useful for re-upload
+)
+
+
+def _topic_already_uploaded(
+    channel_name: str, topic: str, output_dir: Path,
+) -> Optional[str]:
+    """Return the YouTube video_id of a previously-uploaded run for this
+    topic on this channel, or ``None``.
+
+    Defends against duplicate production when the calendar's per-entry
+    state gets desynced from on-disk reality (e.g. concurrent writers
+    via ``calendar.save(merge=True)``, container kills mid-flight,
+    planner re-suggesting an already-uploaded topic). Cheap on-disk scan
+    of ``metadata.json`` files — no YouTube API call needed because we
+    keep ``metadata.json`` indefinitely (allowlist post-upload purge).
+
+    Topic match is case-insensitive after whitespace strip. We don't
+    need fuzzy semantic matching here because the on-disk topic strings
+    come from the same calendar entries we'd be re-running — exact
+    matches are the realistic failure mode.
+    """
+    channel_dir = Path(output_dir) / channel_name
+    if not channel_dir.exists():
+        return None
+    norm = topic.strip().lower()
+    for run_dir in sorted(channel_dir.iterdir()):
+        if not run_dir.is_dir():
+            continue
+        meta_path = run_dir / "metadata.json"
+        if not meta_path.exists():
+            continue
+        try:
+            meta = json.loads(meta_path.read_text())
+        except Exception:
+            continue
+        if (meta.get("topic") or "").strip().lower() != norm:
+            continue
+        upload = meta.get("upload_result") or {}
+        yt_id = upload.get("video_id")
+        if yt_id:
+            return yt_id
+    return None
+
+
+def _purge_run_artifacts(root_dir: Path) -> int:
+    """Remove heavy intermediate files for a successfully-uploaded run.
+
+    Allowlist semantics: keeps ``metadata.json``, ``script.json``, and
+    ``thumbnails/``; deletes everything else under the run dir. Quiet on
+    missing paths — partial-failure cleanup shouldn't cascade.
+
+    Returns the number of bytes freed.
+    """
+    if not root_dir.exists():
+        return 0
+    freed = 0
+    keep_paths = {root_dir / p for p in _KEEP_PATHS}
+    keep_dirs = {root_dir / d for d in _KEEP_DIRS}
+
+    def is_kept(path: Path) -> bool:
+        if path in keep_paths:
+            return True
+        return any(path == d or d in path.parents for d in keep_dirs)
+
+    for child in root_dir.iterdir():
+        if is_kept(child):
+            continue
+        try:
+            if child.is_dir():
+                size = sum(f.stat().st_size for f in child.rglob("*") if f.is_file())
+                shutil.rmtree(child)
+            else:
+                size = child.stat().st_size
+                child.unlink()
+            freed += size
+        except Exception as exc:
+            logger.warning("Failed to purge %s: %s", child, exc)
+    return freed
+
+
 def _stage_completed(state: PipelineState, stage_name: str) -> bool:
     return state.stages.get(stage_name) == StageStatus.COMPLETED
 
@@ -386,6 +481,31 @@ async def _run_production(
     notifier: SlackNotifier,
 ) -> None:
     """Execute the full pipeline for a single calendar entry with quality gating."""
+    # Bail out early if this topic was already uploaded for this channel —
+    # a defensive guard against the duplicate-production class of bugs we
+    # saw with Monastic Life. Cheap on-disk scan; runs before any API work.
+    existing_yt = _topic_already_uploaded(
+        entry.channel, entry.topic, config.output_dir,
+    )
+    if existing_yt:
+        logger.warning(
+            "Entry %s topic %r already uploaded as %s — marking scheduled "
+            "and skipping production",
+            entry.entry_id, entry.topic[:60], existing_yt,
+        )
+        calendar.update_entry(
+            entry.entry_id,
+            status="scheduled",
+            completed_at=datetime.now(timezone.utc).isoformat(),
+        )
+        calendar.save(CALENDAR_PATH)
+        await notifier.notify("video_skipped_duplicate", {
+            "channel": entry.channel,
+            "topic": entry.topic,
+            "existing_video_id": existing_yt,
+        })
+        return
+
     video_id = entry.video_id or generate_video_id()
     dirs = ensure_output_dirs(config.output_dir, entry.channel, video_id)
     root_dir = dirs["root"]
@@ -677,6 +797,19 @@ async def _run_production_body(
     })
 
     save_pipeline_state(state, root_dir)
+
+    # Free disk now that the video is on YouTube. The 48 GB VPS fills in
+    # ~10 successful runs without this; the artifact cleanup keeps free
+    # space well above MIN_DISK_GB. metadata.json, script.json, and the
+    # selected thumbnail stay on disk for audit / re-upload.
+    if state.upload_result is not None:
+        freed_bytes = _purge_run_artifacts(root_dir)
+        if freed_bytes:
+            logger.info(
+                "Purged %.2f GB of post-upload artifacts from %s",
+                freed_bytes / (1024 ** 3), root_dir,
+            )
+
     logger.info("Production complete for %s", entry.entry_id)
 
 
@@ -743,6 +876,45 @@ async def _cleanup_calendar(
     # a stale in-memory copy from another writer.
     if skipped_count or archived:
         calendar.save(CALENDAR_PATH, merge=False)
+
+    # Periodic disk sweep — the post-upload hook in _run_production catches
+    # the happy path, but failed/skipped runs accumulate artifacts forever
+    # without this. Targets every entry whose terminal status means we'll
+    # never re-produce it (no point keeping clips/audio/final.mp4 on disk).
+    # Failed entries that haven't exhausted retries are left alone so resume
+    # can reuse their artifacts.
+    swept_bytes = 0
+    swept_count = 0
+    for e in calendar.entries:
+        if not e.video_id:
+            continue
+        # Always purgeable: terminal-success and terminal-skipped.
+        eligible = e.status in ("scheduled", "published", "skipped")
+        # Failed runs only after retries are exhausted (otherwise resume
+        # would have to re-pay for clips).
+        if e.status == "failed" and (e.retry_count or 0) >= MAX_RETRIES:
+            eligible = True
+        if not eligible:
+            continue
+        run_dir = Path(config.output_dir) / e.channel / e.video_id
+        if not run_dir.exists():
+            continue
+        # Skip if already purged — only keep-listed children remain.
+        kept_only = all(
+            child.name in _KEEP_PATHS or child.name in _KEEP_DIRS
+            for child in run_dir.iterdir()
+        )
+        if kept_only:
+            continue
+        freed = _purge_run_artifacts(run_dir)
+        if freed:
+            swept_bytes += freed
+            swept_count += 1
+    if swept_count:
+        logger.info(
+            "Periodic disk sweep: purged %.2f GB across %d runs",
+            swept_bytes / (1024 ** 3), swept_count,
+        )
 
 
 async def _check_daily_cost(

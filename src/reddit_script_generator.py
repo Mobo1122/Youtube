@@ -6,7 +6,7 @@ import re
 from typing import List
 
 from src.config import ChannelConfig, PipelineConfig
-from src.models import RedditStory, ScriptSegment, VideoScript
+from src.models import ChapterSpec, RedditStory, ScriptSegment, VideoScript
 from src.script_generator import (
     ScriptGenerator,
     _extract_json,
@@ -62,8 +62,9 @@ class RedditScriptGenerator:
         outline = await self._generate_outline(stories, channel, num_acts)
         logger.info("Outline generated: %s", outline["title"])
 
-        # Step 2: Generate segments for each act
+        # Step 2: Generate segments for each act, recording chapter boundaries
         all_segments: list[dict] = []
+        chapters: list[ChapterSpec] = []
         previous_ending = ""
 
         for act in outline["acts"]:
@@ -79,10 +80,16 @@ class RedditScriptGenerator:
                 end = start + stories_per_act if act_num < num_acts else len(stories)
                 act_stories = stories[start:end]
 
+            act_start_index = len(all_segments)
             act_segments = await self._generate_act_segments(
                 act_stories, channel, outline, act, previous_ending, minutes_per_act,
             )
             all_segments.extend(act_segments)
+
+            chapters.append(ChapterSpec(
+                title=act.get("title") or f"Act {act.get('act_number', len(chapters) + 1)}",
+                start_segment_index=act_start_index,
+            ))
 
             if act_segments:
                 previous_ending = act_segments[-1].get("narration_text", "")[-300:]
@@ -108,6 +115,10 @@ class RedditScriptGenerator:
             "visual_description": "Soft fade to dark cozy room with gentle starfield overlay",
             "duration_estimate_seconds": 15.0,
         })
+        chapters.append(ChapterSpec(
+            title="Closing",
+            start_segment_index=cta_index,
+        ))
 
         total_duration = sum(s["duration_estimate_seconds"] for s in all_segments)
 
@@ -119,6 +130,7 @@ class RedditScriptGenerator:
             thumbnail_concept=outline["thumbnail_concept"],
             thumbnail_text=outline.get("thumbnail_text", ""),
             estimated_total_duration=total_duration,
+            chapters=chapters,
         )
 
     async def _generate_outline(
@@ -240,12 +252,21 @@ Output {num_segments} segments. Each segment should be ~{seconds_per_segment:.0f
             prompt, "submit_act_segments", _ACT_SEGMENTS_SCHEMA,
             tool_description="Submit the structured Reddit-narration script segments.",
         )
-        segments = result.get("segments", [])
+        raw_segments = result.get("segments", [])
 
-        # Ensure segment_type is set
-        for seg in segments:
+        # Defend against the LLM returning a malformed segment. See the
+        # parallel comment in src/script_generator.py — same fix.
+        segments = []
+        for i, seg in enumerate(raw_segments):
+            if not isinstance(seg, dict):
+                logger.warning(
+                    "Act %s segment %d returned non-dict (%s) — skipping",
+                    act.get("act_number"), i, type(seg).__name__,
+                )
+                continue
             if "segment_type" not in seg:
                 seg["segment_type"] = "content"
+            segments.append(seg)
 
         # Mark first segment of act 1 as hook
         if act["act_number"] == 1 and segments:

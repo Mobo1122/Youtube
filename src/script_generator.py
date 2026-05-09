@@ -10,7 +10,7 @@ from typing import List
 from anthropic import AsyncAnthropic
 
 from src.config import ChannelConfig, PipelineConfig
-from src.models import ScriptSegment, TopicIdea, VideoScript
+from src.models import ChapterSpec, ScriptSegment, TopicIdea, VideoScript
 from src.studio.cost_sink import record_cost
 
 logger = logging.getLogger(__name__)
@@ -201,15 +201,22 @@ class ScriptGenerator:
             len(outline["acts"]),
         )
 
-        # Step 2: Generate segments for each act
+        # Step 2: Generate segments for each act, recording chapter boundaries
         all_segments: list[dict] = []
+        chapters: list[ChapterSpec] = []
         previous_ending = ""
 
         for act in outline["acts"]:
+            act_start_index = len(all_segments)
             act_segments = await self._generate_act_segments(
                 topic, channel, outline, act, previous_ending, minutes_per_act
             )
             all_segments.extend(act_segments)
+
+            chapters.append(ChapterSpec(
+                title=act.get("title") or f"Act {act.get('act_number', len(chapters) + 1)}",
+                start_segment_index=act_start_index,
+            ))
 
             # Keep last paragraph for continuity
             if act_segments:
@@ -238,6 +245,10 @@ class ScriptGenerator:
             "visual_description": "Soft fade to dark background with gentle starfield",
             "duration_estimate_seconds": 15.0,
         })
+        chapters.append(ChapterSpec(
+            title="Closing",
+            start_segment_index=cta_index,
+        ))
 
         total_duration = sum(s["duration_estimate_seconds"] for s in all_segments)
 
@@ -249,6 +260,7 @@ class ScriptGenerator:
             thumbnail_concept=outline["thumbnail_concept"],
             thumbnail_text=outline.get("thumbnail_text", ""),
             estimated_total_duration=total_duration,
+            chapters=chapters,
         )
 
     async def _generate_outline(
@@ -341,12 +353,25 @@ Submit the result via the submit_act_segments tool. Each segment must include na
             prompt, "submit_act_segments", _ACT_SEGMENTS_SCHEMA,
             tool_description="Submit the structured script segments for this act.",
         )
-        segments = result.get("segments", [])
+        raw_segments = result.get("segments", [])
 
-        # Ensure all segments have segment_type
-        for seg in segments:
+        # Defend against the LLM returning a malformed segment (e.g. a bare
+        # string instead of an object). Skip non-dict items and log so the
+        # batch keeps moving — the run's soft-retry path handles a
+        # subsequent low-segment-count failure cleanly. Without this guard,
+        # `seg["segment_type"] = "content"` raises TypeError mid-stage and
+        # tanks the whole run.
+        segments = []
+        for i, seg in enumerate(raw_segments):
+            if not isinstance(seg, dict):
+                logger.warning(
+                    "Act %s segment %d returned non-dict (%s) — skipping",
+                    act.get("act_number"), i, type(seg).__name__,
+                )
+                continue
             if "segment_type" not in seg:
                 seg["segment_type"] = "content"
+            segments.append(seg)
 
         # Mark first segment of act 1 as hook
         if act["act_number"] == 1 and segments:
