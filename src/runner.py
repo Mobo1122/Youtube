@@ -48,6 +48,20 @@ from src.video_generator import VideoGenerator
 logger = logging.getLogger(__name__)
 
 
+async def _heartbeat_loop(
+    recorder: StateRecorder, video_id: str, interval_s: float = 10,
+) -> None:
+    """Background task: tick ``recorder.heartbeat(video_id)`` every
+    ``interval_s`` seconds. Exceptions from a single tick are logged and
+    swallowed so a transient DB error doesn't kill the whole run."""
+    while True:
+        try:
+            recorder.heartbeat(video_id)
+        except Exception:
+            logger.exception("heartbeat write failed")
+        await asyncio.sleep(interval_s)
+
+
 class PipelineCancelled(Exception):
     """Raised when a pipeline run is cooperatively cancelled — gate rejected,
     regenerate requested, or external cancel signal."""
@@ -138,6 +152,7 @@ async def run_pipeline_stages(
     after_script: Optional[AfterScriptHook] = None,
     cancel_check: Optional[CancelCheckHook] = None,
     on_log: Optional[LogHook] = None,
+    interval_s: float = 10,
 ) -> PipelineState:
     """Run the five-stage pipeline: script → audio → clips → assembly → thumbnails.
 
@@ -148,76 +163,97 @@ async def run_pipeline_stages(
     script now exists *and* audio hasn't already been produced. This mirrors
     the existing pipeline.py gate behavior: on resume past the audio stage,
     we don't re-block on the gate.
+
+    A background heartbeat task is spawned for the duration of the run so the
+    studio's stale-run reaper doesn't mark long stages as orphaned. The task
+    is always cancelled and awaited on exit (success, ``PipelineCancelled``,
+    or any other exception) — heartbeat teardown is wrapped in its own
+    try/finally so cancellation is independent of the user-visible exception
+    flow.
     """
 
-    # ---- Stage 1: Script Generation ----
-    async def _script_step() -> None:
-        script = await produce_script(ctx, topic)
-        ScriptGenerator(ctx.config).save_script(script, ctx.root_dir / "script.json")
-        ctx.state.script = script
-
-    await _stage(
-        ctx, "script_generation", cancel_check, on_log,
-        _script_step, "Stage 1/5: Script generation...",
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_loop(ctx.recorder, ctx.video_id, interval_s),
     )
 
-    if ctx.state.script is None:
-        raise RuntimeError("No script available after script_generation stage")
+    try:
+        # ---- Stage 1: Script Generation ----
+        async def _script_step() -> None:
+            script = await produce_script(ctx, topic)
+            ScriptGenerator(ctx.config).save_script(script, ctx.root_dir / "script.json")
+            ctx.state.script = script
 
-    # ---- Optional after-script policy (gate decision, quality scoring, etc.)
-    if (
-        after_script is not None
-        and not _stage_completed(ctx.state, "audio_production")
-    ):
-        await after_script(ctx, ctx.state.script)
-
-    # ---- Stage 2: Audio Production ----
-    async def _audio_step() -> None:
-        audio_prod = AudioProducer(ctx.config, video_id=ctx.video_id)
-        audio = await audio_prod.produce(ctx.state.script, ctx.dirs, ctx.channel)
-        ctx.state.audio = audio
-
-    await _stage(
-        ctx, "audio_production", cancel_check, on_log,
-        _audio_step, "Stage 2/5: Audio production...",
-    )
-
-    if ctx.state.audio is None:
-        raise RuntimeError("No audio available after audio_production stage")
-
-    # ---- Stage 3: Video Clip Generation ----
-    async def _clips_step() -> None:
-        video_gen = VideoGenerator(ctx.config, video_id=ctx.video_id)
-        clips = await video_gen.generate_all_clips(ctx.state.script, ctx.dirs)
-        ctx.state.video_clips = clips
-
-    await _stage(
-        ctx, "video_clip_generation", cancel_check, on_log,
-        _clips_step, "Stage 3/5: Video clip generation...",
-    )
-
-    # ---- Stage 4: Video Assembly ----
-    async def _assembly_step() -> None:
-        assembler = VideoAssembler(ctx.config)
-        video_assets = await assembler.assemble(
-            ctx.state.video_clips, ctx.state.audio, ctx.dirs,
+        await _stage(
+            ctx, "script_generation", cancel_check, on_log,
+            _script_step, "Stage 1/5: Script generation...",
         )
-        ctx.state.video_assets = video_assets
 
-    await _stage(
-        ctx, "video_assembly", cancel_check, on_log,
-        _assembly_step, "Stage 4/5: Video assembly...",
-    )
+        if ctx.state.script is None:
+            raise RuntimeError("No script available after script_generation stage")
 
-    # ---- Stage 5: Thumbnail Generation ----
-    async def _thumbs_step() -> None:
-        thumbnails = await produce_thumbs(ctx)
-        ctx.state.thumbnails = thumbnails
+        # ---- Optional after-script policy (gate decision, quality scoring, etc.)
+        if (
+            after_script is not None
+            and not _stage_completed(ctx.state, "audio_production")
+        ):
+            await after_script(ctx, ctx.state.script)
 
-    await _stage(
-        ctx, "thumbnail_generation", cancel_check, on_log,
-        _thumbs_step, "Stage 5/5: Thumbnail generation...",
-    )
+        # ---- Stage 2: Audio Production ----
+        async def _audio_step() -> None:
+            audio_prod = AudioProducer(ctx.config, video_id=ctx.video_id)
+            audio = await audio_prod.produce(ctx.state.script, ctx.dirs, ctx.channel)
+            ctx.state.audio = audio
 
-    save_pipeline_state(ctx.state, ctx.root_dir)
-    return ctx.state
+        await _stage(
+            ctx, "audio_production", cancel_check, on_log,
+            _audio_step, "Stage 2/5: Audio production...",
+        )
+
+        if ctx.state.audio is None:
+            raise RuntimeError("No audio available after audio_production stage")
+
+        # ---- Stage 3: Video Clip Generation ----
+        async def _clips_step() -> None:
+            video_gen = VideoGenerator(ctx.config, video_id=ctx.video_id)
+            clips = await video_gen.generate_all_clips(ctx.state.script, ctx.dirs)
+            ctx.state.video_clips = clips
+
+        await _stage(
+            ctx, "video_clip_generation", cancel_check, on_log,
+            _clips_step, "Stage 3/5: Video clip generation...",
+        )
+
+        # ---- Stage 4: Video Assembly ----
+        async def _assembly_step() -> None:
+            assembler = VideoAssembler(ctx.config)
+            video_assets = await assembler.assemble(
+                ctx.state.video_clips, ctx.state.audio, ctx.dirs,
+            )
+            ctx.state.video_assets = video_assets
+
+        await _stage(
+            ctx, "video_assembly", cancel_check, on_log,
+            _assembly_step, "Stage 4/5: Video assembly...",
+        )
+
+        # ---- Stage 5: Thumbnail Generation ----
+        async def _thumbs_step() -> None:
+            thumbnails = await produce_thumbs(ctx)
+            ctx.state.thumbnails = thumbnails
+
+        await _stage(
+            ctx, "thumbnail_generation", cancel_check, on_log,
+            _thumbs_step, "Stage 5/5: Thumbnail generation...",
+        )
+
+        save_pipeline_state(ctx.state, ctx.root_dir)
+        return ctx.state
+    finally:
+        # Heartbeat teardown is isolated from any user exception flow:
+        # cancellation must not be swallowed by the user's except blocks,
+        # and a broken heartbeat must not mask the original failure.
+        try:
+            heartbeat_task.cancel()
+            await asyncio.gather(heartbeat_task, return_exceptions=True)
+        except Exception:
+            logger.exception("heartbeat task teardown failed")

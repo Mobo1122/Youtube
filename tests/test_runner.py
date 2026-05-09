@@ -392,3 +392,130 @@ async def test_on_log_emits_skip_message_on_resume(context, stub_producers):
     )
 
     assert any("skipped" in m for m in logs)
+
+
+# ---------- heartbeat ----------
+#
+# The runner owns a background heartbeat task for the duration of the run.
+# These tests verify it ticks during a slow stage, gets cancelled cleanly on
+# completion, and gets cancelled cleanly on exception (without masking the
+# original error).
+
+import asyncio  # noqa: E402  (local to this section for clarity)
+
+
+def _mock_recorder_context(tmp_path: Path) -> StageContext:
+    """Build a StageContext backed by a MagicMock recorder so heartbeat
+    counts are observable without writing to SQLite.
+
+    The mock recorder is a no-op for every recorder method the runner calls,
+    so stage lifecycle events don't blow up.
+    """
+    dirs = {
+        "root": tmp_path,
+        "audio": tmp_path / "audio",
+        "audio_segments": tmp_path / "audio" / "segments",
+        "audio_sfx": tmp_path / "audio" / "sfx",
+        "video": tmp_path / "video",
+    }
+    for p in dirs.values():
+        p.mkdir(parents=True, exist_ok=True)
+    cfg = PipelineConfig(
+        anthropic=AnthropicConfig(api_key="k"),
+        elevenlabs=ElevenLabsConfig(api_key="k"),
+        fal=FalConfig(api_key="k"),
+    )
+    state = PipelineState(
+        video_id="vid_hb",
+        channel_name="test_channel",
+        topic="topic",
+    )
+    mock_rec = MagicMock(spec=StateRecorder)
+    mock_rec.heartbeat = MagicMock()
+    return StageContext(
+        config=cfg,
+        channel=_channel(),
+        state=state,
+        dirs=dirs,
+        recorder=mock_rec,
+        root_dir=tmp_path,
+        video_id="vid_hb",
+    )
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_ticks_during_run(tmp_path, stub_producers):
+    """With ``interval_s=0.05`` and a stage that sleeps ~0.2s, the heartbeat
+    should fire several times during the run."""
+    ctx = _mock_recorder_context(tmp_path)
+
+    async def _slow_script(_ctx, _topic):
+        # Sleep long enough that the heartbeat (interval 0.05s) fires
+        # multiple times while we're in this stage.
+        await asyncio.sleep(0.2)
+        return _script()
+
+    await run_pipeline_stages(
+        ctx,
+        topic="t",
+        produce_script=_slow_script,
+        produce_thumbs=AsyncMock(return_value=[]),
+        interval_s=0.05,
+    )
+
+    assert ctx.recorder.heartbeat.call_count >= 2
+    # All ticks were for the right video_id.
+    for call in ctx.recorder.heartbeat.call_args_list:
+        assert call.args[0] == "vid_hb"
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_cancelled_on_completion(tmp_path, stub_producers):
+    """After a successful run the heartbeat task must be cancelled and
+    awaited — no leaked task remains alive."""
+    ctx = _mock_recorder_context(tmp_path)
+
+    # Snapshot tasks alive before the run so we can detect leaks.
+    before = {t for t in asyncio.all_tasks() if not t.done()}
+
+    await run_pipeline_stages(
+        ctx,
+        topic="t",
+        produce_script=AsyncMock(return_value=_script()),
+        produce_thumbs=AsyncMock(return_value=[]),
+        interval_s=0.05,
+    )
+
+    # Yield once so any pending cancellation can settle.
+    await asyncio.sleep(0)
+
+    after = {t for t in asyncio.all_tasks() if not t.done()}
+    leaked = after - before
+    assert not leaked, f"heartbeat task leaked: {leaked}"
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_cancelled_on_exception(tmp_path, stub_producers):
+    """If a stage raises, the original exception propagates *and* the
+    heartbeat task is cancelled cleanly (no leak, no masking)."""
+    ctx = _mock_recorder_context(tmp_path)
+
+    async def _boom(_ctx, _topic):
+        raise RuntimeError("script blew up")
+
+    before = {t for t in asyncio.all_tasks() if not t.done()}
+
+    with pytest.raises(RuntimeError, match="script blew up"):
+        await run_pipeline_stages(
+            ctx,
+            topic="t",
+            produce_script=_boom,
+            produce_thumbs=AsyncMock(return_value=[]),
+            interval_s=0.05,
+        )
+
+    await asyncio.sleep(0)
+
+    after = {t for t in asyncio.all_tasks() if not t.done()}
+    leaked = after - before
+    assert not leaked, f"heartbeat task leaked after exception: {leaked}"

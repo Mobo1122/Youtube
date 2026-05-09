@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 from pathlib import Path
@@ -55,16 +54,6 @@ STAGES = [
     "thumbnail_generation",
     "youtube_upload",
 ]
-
-
-async def _heartbeat_loop(recorder: StateRecorder, video_id: str, interval_s: int = 10) -> None:
-    """Background task: tick recorder.heartbeat(video_id) every interval_s seconds."""
-    while True:
-        try:
-            recorder.heartbeat(video_id)
-        except Exception:
-            logger.exception("heartbeat write failed")
-        await asyncio.sleep(interval_s)
 
 
 def _mark_calendar_entry_done(
@@ -198,7 +187,6 @@ async def _run_pipeline(
     ensure_studio_dirs()
     studio_db.migrate(DB_PATH)
     recorder = StateRecorder(DB_PATH)
-    heartbeat_task: asyncio.Task | None = None
     try:
         if recorder.get_run(video_id) is None:
             recorder.run_started(
@@ -208,8 +196,8 @@ async def _run_pipeline(
                 output_dir=str(root_dir),
             )
 
-        # Kick off background heartbeat loop (cancelled in finally).
-        heartbeat_task = asyncio.create_task(_heartbeat_loop(recorder, video_id))
+        # The runner owns the heartbeat task (spawn + teardown) — see
+        # ``src.runner.run_pipeline_stages``.
 
         # Preflight: check TTS quota *before* spending on script generation.
         # Resume runs that already finished audio production skip this.
@@ -406,10 +394,6 @@ async def _run_pipeline(
         click.echo("Pipeline cancelled.")
         return state
     finally:
-        if heartbeat_task is not None:
-            heartbeat_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await asyncio.wait_for(heartbeat_task, timeout=1.0)
         recorder.close()
 
 
