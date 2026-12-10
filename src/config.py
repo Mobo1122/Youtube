@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 class AnthropicConfig(BaseModel):
     api_key: str = ""
-    model: str = "claude-sonnet-4-5-20250929"
+    model: str = "claude-sonnet-5-5"
     max_tokens: int = 16384
 
 

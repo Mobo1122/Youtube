@@ -4,7 +4,7 @@
 
 WATCH_DIR="$HOME/Youtube"
 VPS_KEY="$HOME/.ssh/youtube_vps"
-VPS_HOST="root@206.189.126.237"
+VPS_HOST="root@2.31.150.57"
 VPS_PATH="/app/youtube"
 
 EXCLUDES=(

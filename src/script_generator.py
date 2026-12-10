@@ -16,8 +16,8 @@ from src.studio.cost_sink import record_cost
 logger = logging.getLogger(__name__)
 
 # Claude Sonnet 4.5 rates: $3/M input tokens, $15/M output tokens
-_ANTHROPIC_INPUT_USD_PER_TOKEN = 3.0 / 1_000_000
-_ANTHROPIC_OUTPUT_USD_PER_TOKEN = 15.0 / 1_000_000
+_ANTHROPIC_INPUT_USD_PER_TOKEN = 2.0 / 1_000_000  # claude-sonnet-5-5
+_ANTHROPIC_OUTPUT_USD_PER_TOKEN = 10.0 / 1_000_000
 
 
 # ---------------------------------------------------------------------------
@@ -460,30 +460,44 @@ Use "low", "medium", or "high" for estimated_views_potential."""
             "Calling Anthropic API with tool '%s' (model=%s)",
             tool_name, self.config.anthropic.model,
         )
-        message = await self.client.messages.create(
-            model=self.config.anthropic.model,
-            max_tokens=self.config.anthropic.max_tokens,
-            messages=[{"role": "user", "content": prompt}],
-            tools=[{
-                "name": tool_name,
-                "description": tool_description or f"Return structured {tool_name} data.",
-                "input_schema": tool_schema,
-            }],
-            tool_choice={"type": "tool", "name": tool_name},
+        # Current models (Sonnet 5.5+) reject forced tool_choice ("tool"/"any"),
+        # so the tool is offered with "auto" and the prompt names it. One retry
+        # covers the rare reply that answers in prose instead.
+        content = (
+            f"{prompt}\n\nReturn your answer by calling the `{tool_name}` tool "
+            "with the complete result. Do not reply in plain text."
         )
-        if message.stop_reason == "max_tokens":
-            logger.warning(
-                "Anthropic response was truncated (hit max_tokens=%d).",
-                self.config.anthropic.max_tokens,
+        message = None
+        for attempt in (1, 2):
+            message = await self.client.messages.create(
+                model=self.config.anthropic.model,
+                max_tokens=self.config.anthropic.max_tokens,
+                # Sonnet 5.5's way to turn thinking off: keeps the full
+                # max_tokens budget for the (long) JSON, as on older models.
+                thinking={"type": "between_tools"},
+                messages=[{"role": "user", "content": content}],
+                tools=[{
+                    "name": tool_name,
+                    "description": tool_description or f"Return structured {tool_name} data.",
+                    "input_schema": tool_schema,
+                }],
+                tool_choice={"type": "auto"},
             )
+            if message.stop_reason == "max_tokens":
+                logger.warning(
+                    "Anthropic response was truncated (hit max_tokens=%d).",
+                    self.config.anthropic.max_tokens,
+                )
 
-        # Cost recording
-        self._record_cost(message)
+            self._record_cost(message)
 
-        # Tool-use response: find the tool_use block and return its input.
-        for block in message.content:
-            if getattr(block, "type", None) == "tool_use" and block.name == tool_name:
-                return dict(block.input)
+            for block in message.content:
+                if getattr(block, "type", None) == "tool_use" and block.name == tool_name:
+                    return dict(block.input)
+            logger.warning(
+                "No %s tool call on attempt %d (stop_reason=%s)",
+                tool_name, attempt, message.stop_reason,
+            )
 
         raise RuntimeError(
             f"Anthropic tool-use call did not return a tool_use block (stop_reason={message.stop_reason})"
