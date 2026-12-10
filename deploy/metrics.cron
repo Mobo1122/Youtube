@@ -1,0 +1,7 @@
+# Daily YouTube Analytics pull into studio/state.db (yt_metrics_daily).
+# Host cron on the Hetzner box: install with
+#   cp deploy/metrics.cron /etc/cron.d/yt-metrics && chmod 644 /etc/cron.d/yt-metrics
+# Needs the YouTube Analytics API enabled in the OAuth client's Google Cloud project.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+30 6 * * * root cd /app/youtube && docker compose run --rm --no-deps -T --entrypoint python studio -m scripts.fetch_yt_metrics --days 28 >> /app/youtube/studio/logs/metrics.log 2>&1

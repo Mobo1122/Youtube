@@ -21,6 +21,7 @@ WORKDIR /app
 # Copy source and install (registers ytstudio + ytpipeline entry points)
 COPY pyproject.toml .
 COPY src/ src/
+COPY scripts/ scripts/
 RUN pip install --no-cache-dir -e .
 
 # Create directories for mounted volumes

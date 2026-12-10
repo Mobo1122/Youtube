@@ -317,6 +317,7 @@ class AudioProducer:
         for chunk in chunks:
             samples, sample_rate = await asyncio.to_thread(
                 self._kokoro.create, chunk, voice=voice, speed=cfg.speed, lang=cfg.lang,
+                sentence_pause=cfg.sentence_pause, clause_pause=cfg.clause_pause,
             )
             parts.append(samples)
         audio = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)

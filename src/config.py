@@ -47,8 +47,11 @@ class KokoroConfig(BaseModel):
     model_path: Path = Path("/opt/kokoro/kokoro-v1.0.int8.onnx")
     voices_path: Path = Path("/opt/kokoro/voices-v1.0.bin")
     default_voice: str = "bm_george"
-    # Slightly slower than 1.0 suits sleep narration.
-    speed: float = 0.9
+    # Sleep pacing. Measured with bm_george on real script text:
+    # speed 0.9 / default pauses = ~196 wpm; 0.8 / 0.8s / 0.25s = ~168 wpm.
+    speed: float = 0.8
+    sentence_pause: float = 0.8
+    clause_pause: float = 0.25
     lang: str = "en-gb"
     # Kokoro batches internally, but smaller chunks keep memory flat and make
     # a single bad sentence cheap to retry.
@@ -140,6 +143,11 @@ class PipelineConfig(BaseModel):
     # "auto" keeps the legacy rule (OpenAI if a key is set, else ElevenLabs);
     # "kokoro" | "openai" | "elevenlabs" pins the narration provider.
     tts_provider: Literal["auto", "kokoro", "openai", "elevenlabs"] = "auto"
+    # Words per minute the narrator actually reads at. Long-form scripts are
+    # sized from this, so it must match the TTS settings (~165 for Kokoro at
+    # the defaults above). Too high a value gives over-long videos, too low
+    # gives short ones.
+    narration_wpm: int = 165
     music: MusicConfig = MusicConfig()
     fal: FalConfig = FalConfig()
     youtube: YouTubeConfig = YouTubeConfig()

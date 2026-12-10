@@ -70,8 +70,11 @@ class FakeKokoro:
     def __init__(self):
         self.calls = []
 
-    def create(self, text, voice, speed=1.0, lang="en-us"):
-        self.calls.append({"text": text, "voice": voice, "speed": speed, "lang": lang})
+    def create(self, text, voice, speed=1.0, lang="en-us",
+               sentence_pause=0.25, clause_pause=0.1):
+        self.calls.append({"text": text, "voice": voice, "speed": speed, "lang": lang,
+                           "sentence_pause": sentence_pause,
+                           "clause_pause": clause_pause})
         sr = 24000
         t = np.arange(sr // 2) / sr
         return (0.2 * np.sin(2 * np.pi * 220 * t)).astype(np.float32), sr
@@ -134,6 +137,19 @@ async def test_tts_kokoro_returns_real_mp3_and_passes_speed_and_lang(kokoro_conf
     assert fake.calls[0]["voice"] == "bm_george"
     assert fake.calls[0]["speed"] == 0.9
     assert fake.calls[0]["lang"] == "en-gb"
+
+
+async def test_tts_kokoro_passes_pause_lengths(kokoro_config):
+    kokoro_config.kokoro.sentence_pause = 0.8
+    kokoro_config.kokoro.clause_pause = 0.25
+    ap = AudioProducer(kokoro_config)
+    fake = FakeKokoro()
+    ap._kokoro = fake
+
+    await ap._tts_kokoro("Rest now. Breathe slowly.", "bm_george")
+
+    assert fake.calls[0]["sentence_pause"] == 0.8
+    assert fake.calls[0]["clause_pause"] == 0.25
 
 
 async def test_tts_kokoro_chunks_long_text(kokoro_config):

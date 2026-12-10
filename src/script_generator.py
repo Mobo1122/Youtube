@@ -314,6 +314,9 @@ Respond with ONLY valid JSON (no markdown fences):
         """Generate script segments for a single act."""
         num_segments = max(3, int(minutes_per_act // 6))
         seconds_per_segment = (minutes_per_act * 60) / num_segments
+        wpm = self.config.narration_wpm
+        words_per_segment = int(seconds_per_segment / 60 * wpm)
+        target_words = int(minutes_per_act * wpm)
 
         continuity = ""
         if previous_ending:
@@ -337,7 +340,7 @@ THIS ACT: {act['title']}
 {act['summary']}
 {continuity}
 
-Write {num_segments} script segments for this act. Each segment should be approximately {seconds_per_segment:.0f} seconds of narration (~{int(seconds_per_segment * 2)} words at slow sleep-story pace).
+Write {num_segments} script segments for this act. Each segment should be approximately {seconds_per_segment:.0f} seconds of narration (~{words_per_segment} words at slow sleep-story pace). The whole act must total about {target_words} words — length matters, do not summarise or compress.
 
 STYLE GUIDELINES:
 - Write in a calm, slow-paced narration style suitable for sleep
@@ -373,10 +376,68 @@ Submit the result via the submit_act_segments tool. Each segment must include na
                 seg["segment_type"] = "content"
             segments.append(seg)
 
+        segments = await self._top_up_act(
+            segments, act, target_words, words_per_segment, seconds_per_segment,
+        )
+
         # Mark first segment of act 1 as hook
         if act["act_number"] == 1 and segments:
             segments[0]["segment_type"] = "hook"
 
+        return segments
+
+    @staticmethod
+    def _word_count(segments: list[dict]) -> int:
+        return sum(len(str(s.get("narration_text", "")).split()) for s in segments)
+
+    async def _top_up_act(
+        self,
+        segments: list[dict],
+        act: dict,
+        target_words: int,
+        words_per_segment: int,
+        seconds_per_segment: float,
+        max_top_ups: int = 2,
+    ) -> list[dict]:
+        """Ask for more segments while the act is >10% short of its word target.
+
+        Models reliably under-write long narration (~20% short), and runtime is
+        what the channel is selling, so the shortfall is filled rather than
+        accepted.
+        """
+        for _ in range(max_top_ups):
+            have = self._word_count(segments)
+            missing = target_words - have
+            if have >= 0.9 * target_words or not segments:
+                break
+            extra = max(1, round(missing / max(words_per_segment, 1)))
+            logger.info(
+                "Act %s is %d words short (%d/%d) — requesting %d more segments",
+                act.get("act_number"), missing, have, target_words, extra,
+            )
+            ending = str(segments[-1].get("narration_text", ""))[-400:]
+            prompt = f"""You are continuing act {act['act_number']} of a sleep story: {act['title']}.
+{act.get('summary', '')}
+
+The act so far ends with:
+\"{ending}\"
+
+The act is {missing} words short of its length. Write {extra} more script segments (~{words_per_segment} words each) that continue seamlessly from that ending, stay within this act, and keep the same calm, slow sleep-story style. Do not wrap up the whole story.
+
+Every visual_description must use the brand style: dark navy/midnight blue background with subtle starfield, muted vintage tones (gold, cream, dusty blue, amber).
+
+Submit via the submit_act_segments tool; each segment needs narration_text, visual_description and duration_estimate_seconds (~{seconds_per_segment:.1f}s)."""
+            result = await self._call_anthropic_with_tool(
+                prompt, "submit_act_segments", _ACT_SEGMENTS_SCHEMA,
+                tool_description="Submit additional script segments for this act.",
+            )
+            added = [
+                {**seg, "segment_type": seg.get("segment_type", "content")}
+                for seg in result.get("segments", []) if isinstance(seg, dict)
+            ]
+            if not added:
+                break
+            segments = segments + added
         return segments
 
     def _build_script_prompt(self, topic: str, channel: ChannelConfig) -> str:
