@@ -1,0 +1,16 @@
+# Keep the build context small and secrets out of image layers.
+.git
+.venv
+.worktrees
+.claude
+output/
+studio/
+tokens/
+token*.json
+client_secret*.json
+config.yaml
+.env
+**/__pycache__
+.pytest_cache
+ui/web/node_modules
+ui/web/.next

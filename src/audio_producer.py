@@ -36,7 +36,10 @@ class AudioProducer:
         )
         # video_id is optional so stage-level CLI callers still work
         self.video_id = video_id
-        self._use_openai = bool(config.openai.api_key)
+        self._provider = self._resolve_provider(config)
+        self._use_openai = self._provider == "openai"
+        # kokoro_onnx.Kokoro instance, loaded on first use (~100MB of weights).
+        self._kokoro = None
         self.openai_client: Optional[AsyncOpenAI] = None
         if self._use_openai:
             self.openai_client = AsyncOpenAI(
@@ -44,6 +47,8 @@ class AudioProducer:
                 timeout=config.openai.tts_timeout_seconds,
             )
             logger.info("OpenAI TTS enabled (model=%s)", config.openai.model)
+        elif self._provider == "kokoro":
+            logger.info("Kokoro local TTS enabled (model=%s)", config.kokoro.model_path)
         else:
             logger.info("OpenAI TTS not configured; using ElevenLabs for TTS")
         # Outer asyncio.wait_for cap. Belt-and-braces against SDKs that
@@ -54,6 +59,12 @@ class AudioProducer:
             config.openai.tts_timeout_seconds,
             config.elevenlabs.tts_timeout_seconds,
         ) + 30.0
+
+    @staticmethod
+    def _resolve_provider(config: PipelineConfig) -> str:
+        if config.tts_provider != "auto":
+            return config.tts_provider
+        return "openai" if config.openai.api_key else "elevenlabs"
 
     async def produce(
         self, script: VideoScript, dirs: Dict[str, Path], channel: ChannelConfig
@@ -70,10 +81,13 @@ class AudioProducer:
         """
         voice_id = channel.voice_id or self.config.elevenlabs.default_voice_id
         openai_voice = channel.openai_voice or self.config.openai.default_voice
+        kokoro_voice = channel.kokoro_voice
 
         # Run narration, music, and SFX production concurrently
         narration_segments, music_path, sfx_paths = await asyncio.gather(
-            self._produce_narration(script, dirs, voice_id, openai_voice),
+            self._produce_narration(
+                script, dirs, voice_id, openai_voice, kokoro_voice=kokoro_voice
+            ),
             self._produce_music(script, dirs, channel),
             self._produce_sfx(script, dirs, channel),
         )
@@ -113,6 +127,7 @@ class AudioProducer:
     async def _produce_narration(
         self, script: VideoScript, dirs: Dict[str, Path],
         voice_id: str, openai_voice: str = "alloy",
+        kokoro_voice: Optional[str] = None,
     ) -> List[Path]:
         """Generate TTS audio for each script segment.
 
@@ -121,6 +136,8 @@ class AudioProducer:
             dirs: Must include "audio_segments" key.
             voice_id: ElevenLabs voice ID for TTS (used when OpenAI is not configured).
             openai_voice: OpenAI voice name (used when OpenAI is configured).
+            kokoro_voice: Kokoro voice name (used when provider is kokoro);
+                falls back to ``config.kokoro.default_voice``.
 
         Returns:
             List of paths to individual narration segment MP3 files.
@@ -149,7 +166,12 @@ class AudioProducer:
                 len(segment.narration_text),
             )
 
-            if self._use_openai:
+            if self._provider == "kokoro":
+                audio_bytes = await self._tts_kokoro(
+                    segment.narration_text,
+                    kokoro_voice or self.config.kokoro.default_voice,
+                )
+            elif self._use_openai:
                 audio_bytes = await self._tts_openai(
                     segment.narration_text, openai_voice
                 )
@@ -162,7 +184,12 @@ class AudioProducer:
 
             # Record TTS cost (chars × rate) to the studio ledger
             char_count = len(segment.narration_text)
-            if self._use_openai:
+            if self._provider == "kokoro":
+                # Local model: no per-char fee. Still logged so the ledger
+                # shows volume alongside the paid providers.
+                rate = 0.0
+                provider = "kokoro"
+            elif self._use_openai:
                 rate = (
                     _OPENAI_TTS_HD_USD_PER_CHAR
                     if "hd" in self.config.openai.model.lower()
@@ -269,6 +296,51 @@ class AudioProducer:
 
         return await asyncio.wait_for(_do_call(), timeout=self._tts_outer_timeout)
 
+    async def _tts_kokoro(self, text: str, voice: str) -> bytes:
+        """Synthesize ``text`` locally with Kokoro and return MP3 bytes.
+
+        Synthesis is CPU-bound, so it runs in a worker thread to keep the
+        event loop (and the studio heartbeat) responsive.
+        """
+        import numpy as np
+
+        cfg = self.config.kokoro
+        if self._kokoro is None:
+            from kokoro_onnx import Kokoro  # heavy import; only when used
+            self._kokoro = await asyncio.to_thread(
+                Kokoro, str(cfg.model_path), str(cfg.voices_path)
+            )
+
+        chunks = self._split_text_into_chunks(text, cfg.max_chunk_chars) or [text]
+        parts = []
+        sample_rate = 24000
+        for chunk in chunks:
+            samples, sample_rate = await asyncio.to_thread(
+                self._kokoro.create, chunk, voice=voice, speed=cfg.speed, lang=cfg.lang,
+            )
+            parts.append(samples)
+        audio = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+        pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+        return await self._encode_pcm_to_mp3(pcm, sample_rate)
+
+    async def _encode_pcm_to_mp3(self, pcm: bytes, sample_rate: int) -> bytes:
+        """Encode mono s16le PCM to 128k MP3 (same format as the API providers)."""
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-f", "s16le", "-ar", str(sample_rate), "-ac", "1", "-i", "pipe:0",
+            "-ar", "44100", "-codec:a", "libmp3lame", "-b:a", "128k",
+            "-f", "mp3", "pipe:1",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await proc.communicate(pcm)
+        if proc.returncode != 0 or not out:
+            raise RuntimeError(
+                f"ffmpeg MP3 encode failed: {err.decode(errors='replace')[:500]}"
+            )
+        return out
+
     async def preflight(self) -> None:
         """Verify the configured TTS provider can actually accept work.
 
@@ -277,7 +349,15 @@ class AudioProducer:
         auth failures abort the run for ~$0.0001 instead of $1-3 in
         already-paid-for Anthropic + FAL spend.
         """
-        if self._use_openai:
+        if self._provider == "kokoro":
+            cfg = self.config.kokoro
+            for label, path in (("model", cfg.model_path), ("voices", cfg.voices_path)):
+                if not Path(path).is_file():
+                    raise RuntimeError(
+                        f"Kokoro {label} file not found at {path}. "
+                        "Download it from the kokoro-onnx model-files-v1.0 release."
+                    )
+        elif self._use_openai:
             assert self.openai_client is not None
             try:
                 await self.openai_client.audio.speech.create(

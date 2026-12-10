@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import logging
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel
 import yaml
@@ -36,6 +36,23 @@ class OpenAIConfig(BaseModel):
     max_chunk_chars: int = 4096
     # Per-request HTTP timeout — see ElevenLabsConfig.tts_timeout_seconds.
     tts_timeout_seconds: float = 90.0
+
+
+class KokoroConfig(BaseModel):
+    """Local Kokoro-82M TTS via kokoro-onnx (Apache-2.0, runs on CPU, free).
+
+    Model files come from the kokoro-onnx ``model-files-v1.0`` release; the
+    Dockerfile downloads them to these default paths.
+    """
+    model_path: Path = Path("/opt/kokoro/kokoro-v1.0.int8.onnx")
+    voices_path: Path = Path("/opt/kokoro/voices-v1.0.bin")
+    default_voice: str = "bm_george"
+    # Slightly slower than 1.0 suits sleep narration.
+    speed: float = 0.9
+    lang: str = "en-gb"
+    # Kokoro batches internally, but smaller chunks keep memory flat and make
+    # a single bad sentence cheap to retry.
+    max_chunk_chars: int = 1000
 
 
 class MusicConfig(BaseModel):
@@ -86,6 +103,7 @@ class ChannelConfig(BaseModel):
     video_length_minutes: int = 8
     voice_id: Optional[str] = None
     openai_voice: Optional[str] = None
+    kokoro_voice: Optional[str] = None
     music_style: str = "ambient"
     thumbnail_style: str = ""
     upload_schedule: UploadSchedule = UploadSchedule()
@@ -118,6 +136,10 @@ class PipelineConfig(BaseModel):
     anthropic: AnthropicConfig = AnthropicConfig()
     elevenlabs: ElevenLabsConfig = ElevenLabsConfig()
     openai: OpenAIConfig = OpenAIConfig()
+    kokoro: KokoroConfig = KokoroConfig()
+    # "auto" keeps the legacy rule (OpenAI if a key is set, else ElevenLabs);
+    # "kokoro" | "openai" | "elevenlabs" pins the narration provider.
+    tts_provider: Literal["auto", "kokoro", "openai", "elevenlabs"] = "auto"
     music: MusicConfig = MusicConfig()
     fal: FalConfig = FalConfig()
     youtube: YouTubeConfig = YouTubeConfig()

@@ -26,3 +26,6 @@ assets/music/**/*.mp3
 ui/web/node_modules/
 ui/web/.next/
 ui/web/out/
+
+# Per-channel YouTube OAuth tokens (refresh tokens — never commit)
+tokens/
