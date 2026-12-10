@@ -22,9 +22,12 @@ export function GatePanel({
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
 
   async function send(decision: "approve" | "reject" | "regenerate") {
+    if (sending) return;
     setError(null);
+    setSending(true);
     const res = await fetch(
       `${API_BASE}/api/runs/${videoId}/gates/${gate}`,
       {
@@ -33,11 +36,13 @@ export function GatePanel({
         body: JSON.stringify({ decision }),
       },
     );
-    if (!res.ok) {
+    if (!res.ok && res.status !== 409) {
       const body = await res.json().catch(() => ({}));
       setError(body.detail || `${res.status} ${res.statusText}`);
+      setSending(false);
       return;
     }
+    // 409 = the gate was already decided (e.g. an earlier click) — just refresh.
     startTransition(() => router.refresh());
   }
 
@@ -54,21 +59,21 @@ export function GatePanel({
       <div className="mt-4 flex flex-wrap gap-2">
         <ActionButton
           onClick={() => send("approve")}
-          disabled={isPending}
+          disabled={isPending || sending}
           variant="primary"
         >
           approve &amp; continue
         </ActionButton>
         <ActionButton
           onClick={() => send("regenerate")}
-          disabled={isPending}
+          disabled={isPending || sending}
           variant="ghost"
         >
           regenerate
         </ActionButton>
         <ActionButton
           onClick={() => send("reject")}
-          disabled={isPending}
+          disabled={isPending || sending}
           variant="danger"
         >
           reject run

@@ -23,3 +23,7 @@ export type StageInfo = components["schemas"]["StageInfo"];
 export type CostLine = components["schemas"]["CostLine"];
 
 export { API_BASE };
+
+// For URLs the *browser* follows (links, <img>, downloads) in components that
+// may render on the server: never the Docker-internal INTERNAL_API_URL.
+export const BROWSER_API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "";

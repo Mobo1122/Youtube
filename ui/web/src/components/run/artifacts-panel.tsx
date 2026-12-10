@@ -1,4 +1,4 @@
-import { API_BASE } from "@/lib/api";
+import { BROWSER_API_BASE } from "@/lib/api";
 import { SectionHeading } from "@/components/primitives";
 
 export function ArtifactsPanel({
@@ -19,7 +19,7 @@ export function ArtifactsPanel({
             <li key={path} className="flex items-center justify-between font-mono text-xs">
               <span className="truncate text-paper-muted">{path}</span>
               <a
-                href={`${API_BASE}/api/runs/${videoId}/artifacts/${path}`}
+                href={`${BROWSER_API_BASE}/api/runs/${videoId}/artifacts/${path}`}
                 target="_blank"
                 rel="noopener"
                 className="text-ember hover:underline ml-3"
