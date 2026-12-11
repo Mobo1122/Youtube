@@ -67,6 +67,20 @@ def main() -> None:
             logging.exception("Failed to fetch metrics for %s", run.video_id)
     logging.info("Done. Total rows persisted: %d", total_rows)
 
+    # Thumbnail impressions + CTR come from the Reporting API (bulk daily
+    # CSVs). First call per channel creates the job; data follows ~1-2 days.
+    from src.studio.yt_reporting import build_reporting_service, sync_channel
+
+    reach_rows = 0
+    for token_path in sorted(tokens_dir.glob("*.json")):
+        try:
+            n = sync_channel(build_reporting_service(token_path), DB_PATH)
+            logging.info("%s: %d reach rows (impressions/CTR)", token_path.stem, n)
+            reach_rows += n
+        except Exception:
+            logging.exception("Reach report sync failed for %s", token_path.stem)
+    logging.info("Reach sync done. Rows: %d", reach_rows)
+
 
 if __name__ == "__main__":
     main()
