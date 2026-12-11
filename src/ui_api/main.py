@@ -98,15 +98,18 @@ def _run_to_summary(r) -> RunSummary:
 
 
 # Artifacts we care about for the UI — keep ordered for display.
+# Names must match what the pipeline writes (video_assembler / audio_producer /
+# thumbnail_generator); intermediates like concat.mp4 and clips/ are left out.
 _ARTIFACT_GLOBS = (
+    "video/assembled.mp4",
+    "video/shorts.mp4",
+    "thumbnails/*.jpg",
+    "thumbnails/*.png",
     "script.json",
     "metadata.json",
     "audio/narration.mp3",
-    "audio/narration.srt",
+    "audio/subtitles.srt",
     "audio/music.mp3",
-    "video/final.mp4",
-    "video/final_shorts.mp4",
-    "thumbnails/*.png",
 )
 
 _MAX_ARTIFACTS = 50

@@ -57,3 +57,27 @@ def test_artifact_404_for_missing_file(client_with_run):
 def test_artifact_404_for_missing_run(client_with_run):
     r = client_with_run.get("/api/runs/missing/artifacts/x.txt")
     assert r.status_code == 404
+
+
+def test_list_artifacts_matches_what_the_pipeline_writes(tmp_path):
+    """The pipeline writes assembled.mp4 / shorts.mp4 / subtitles.srt / *.jpg."""
+    from src.ui_api.main import _list_artifacts
+
+    for rel in (
+        "script.json", "audio/narration.mp3", "audio/subtitles.srt",
+        "video/assembled.mp4", "video/shorts.mp4",
+        "video/concat.mp4", "video/clips/clip_000.mp4",  # intermediates: hidden
+        "thumbnails/thumbnail_00.jpg", "thumbnails/thumbnail_01.jpg",
+    ):
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"0")
+
+    arts = _list_artifacts(str(tmp_path))
+
+    assert arts[0] == "video/assembled.mp4"  # the thing you want to watch first
+    for rel in ("video/shorts.mp4", "audio/subtitles.srt",
+                "thumbnails/thumbnail_00.jpg", "thumbnails/thumbnail_01.jpg"):
+        assert rel in arts
+    assert "video/concat.mp4" not in arts
+    assert not any("clips/" in a for a in arts)
