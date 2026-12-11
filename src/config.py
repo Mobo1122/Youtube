@@ -144,10 +144,10 @@ class PipelineConfig(BaseModel):
     # "kokoro" | "openai" | "elevenlabs" pins the narration provider.
     tts_provider: Literal["auto", "kokoro", "openai", "elevenlabs"] = "auto"
     # Words per minute the narrator actually reads at. Long-form scripts are
-    # sized from this, so it must match the TTS settings (~165 for Kokoro at
-    # the defaults above). Too high a value gives over-long videos, too low
-    # gives short ones.
-    narration_wpm: int = 165
+    # sized from this, so it must match the TTS settings: measured 151 wpm for
+    # Kokoro bm_george at the defaults above over ~1,900 words of real script
+    # (11 Dec 2026). Too high a value gives over-long videos, too low short ones.
+    narration_wpm: int = 150
     music: MusicConfig = MusicConfig()
     fal: FalConfig = FalConfig()
     youtube: YouTubeConfig = YouTubeConfig()

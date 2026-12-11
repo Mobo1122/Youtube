@@ -14,7 +14,7 @@ type Script = {
 };
 
 // Sleep narration is read slowly; ~130 wpm matches the 0.9x Kokoro speed.
-const WORDS_PER_MINUTE = 130;
+const WORDS_PER_MINUTE = 150 // measured Kokoro narration pace;
 
 async function loadScript(videoId: string): Promise<Script | null> {
   try {

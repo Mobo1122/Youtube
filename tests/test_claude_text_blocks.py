@@ -58,20 +58,29 @@ async def test_quality_review_reads_text_and_sizes_length_at_narration_pace(base
     assert "Estimated duration: 150 minutes" in fake.calls[0]["messages"][0]["content"]
 
 
-async def test_topic_consolidation_reads_text(base_config):
+async def test_topic_consolidation_uses_a_tool_call(base_config):
+    """Prose before the JSON ("Cross-channel overlaps I avoided: ...") made the
+    old free-text parse fall back to raw candidates, losing de-duplication."""
     from src.studio import topic_agent
 
     slot = datetime(2026, 12, 14, 20, 0)
-    fake = FakeClient('{"history_sleep": ["Rome at dusk"]}')
+    calls = []
 
-    with patch.object(topic_agent, "AsyncAnthropic", return_value=fake):
+    async def tool(self, prompt, tool_name, schema, tool_description=""):
+        calls.append(tool_name)
+        return {"selections": [
+            {"channel": "history_sleep", "topics": ["Rome at dusk"]},
+            {"channel": "not_a_channel", "topics": ["x"]},
+        ]}
+
+    with patch("src.script_generator.ScriptGenerator._call_anthropic_with_tool", tool):
         out = await topic_agent._consolidate_topics(
-            base_config, {"history_sleep": ["Rome at dusk", "Ur"]},
+            base_config, {"history_sleep": ["Ur", "Rome at dusk"]},
             {"history_sleep": [slot]}, {},
         )
 
-    assert fake.calls[0]["thinking"] == {"type": "between_tools"}
-    assert out["history_sleep"][0][0] == "Rome at dusk"
+    assert calls == ["submit_topic_selection"]
+    assert out == {"history_sleep": [("Rome at dusk", slot)]}
 
 
 async def test_script_generator_plain_call_reads_text(base_config):

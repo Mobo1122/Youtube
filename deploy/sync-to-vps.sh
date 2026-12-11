@@ -15,10 +15,10 @@ EXCLUDES=(
     --exclude='*.pyc'
     --exclude='.pytest_cache'
     --exclude='output/*'
-    --exclude='studio/logs/*'
-    --exclude='studio/state.db'
-    --exclude='studio/state.db-shm'
-    --exclude='studio/state.db-wal'
+    # The VPS owns runtime state (calendar.json, state.db, actions/, logs):
+    # syncing the Mac's stale copy over it wipes the production calendar.
+    # Anchored with a leading / so src/studio/ (worker code) still syncs.
+    --exclude='/studio/'
     --exclude='.DS_Store'
     --exclude='com.youtube.studio.plist'
     --exclude='=*'
@@ -34,7 +34,7 @@ fswatch -o -l 5 \
     --exclude='\.worktrees' \
     --exclude='__pycache__' \
     --exclude='output/' \
-    --exclude='studio/logs' \
+    --exclude="$WATCH_DIR/studio/" \
     --exclude='node_modules' \
     --exclude='\.next' \
     "$WATCH_DIR" | while read -r; do

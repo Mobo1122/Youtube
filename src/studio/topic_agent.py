@@ -7,14 +7,10 @@ and a theme rotation for the Reddit-sourced channel.
 
 from __future__ import annotations
 
-import json
 import logging
-import re
 from datetime import datetime, timezone
 from typing import Dict, List, Tuple
 
-from anthropic import AsyncAnthropic
-from src.llm_text import THINKING_OFF, response_text
 
 from src.config import ChannelConfig, PipelineConfig
 from src.script_generator import ScriptGenerator
@@ -142,6 +138,25 @@ def _get_reddit_themes(count: int, past_topics: List[str]) -> List[str]:
     return result
 
 
+_SELECTION_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "selections": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "channel": {"type": "string"},
+                    "topics": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["channel", "topics"],
+            },
+        },
+    },
+    "required": ["selections"],
+}
+
+
 async def _consolidate_topics(
     config: PipelineConfig,
     candidates: Dict[str, List[str]],
@@ -168,36 +183,36 @@ async def _consolidate_topics(
     prompt = f"""You are a YouTube content strategist managing multiple channels in the "Midnight Universe" network.
 
 Your job: assign one topic to each publish slot across all channels. Ensure:
-1. No duplicate or very similar topics across channels in the same week
+1. No duplicate or similar topics anywhere in this plan, across all channels
+   (e.g. not "Ancient Rome" on two channels, even in different weeks); the
+   channels share an audience, so overlapping subjects compete with each other
 2. Avoid topics too similar to recent past topics listed for each channel
 3. Pick the most engaging, high-potential topics from the candidates
 4. For reddit-themed channels, keep the exact theme string as-is
 
 {chr(10).join(channel_sections)}
 
-Respond with ONLY valid JSON (no markdown fences):
-{{
-  "channel_name": ["topic1", "topic2", ...],
-  ...
-}}
+Submit one selection per channel. Each channel's topic list must have exactly
+as many topics as it has slots, in chronological order."""
 
-Each channel's topic list must have exactly as many topics as it has slots, in chronological order."""
-
-    client = AsyncAnthropic(api_key=config.anthropic.api_key)
-    message = await client.messages.create(
-        model=config.anthropic.model,
-        max_tokens=4096,
-        thinking=THINKING_OFF,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    text = response_text(message).strip()
-    text = re.sub(r"^```(?:json)?\s*\n?", "", text)
-    text = re.sub(r"\n?```\s*$", "", text.strip())
+    # Structured tool output: free-text JSON broke when the model explained
+    # its choices first, silently falling back to un-deduplicated candidates.
+    from src.script_generator import ScriptGenerator
 
     try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        logger.error("Failed to parse consolidation response: %s", text[:200])
+        result = await ScriptGenerator(config)._call_anthropic_with_tool(
+            prompt, "submit_topic_selection", _SELECTION_SCHEMA,
+            tool_description="Submit the chosen topics for every channel's slots.",
+        )
+        data = {
+            sel["channel"]: list(sel.get("topics", []))
+            for sel in result.get("selections", [])
+            if isinstance(sel, dict) and "channel" in sel
+        }
+        if not data:
+            raise ValueError("empty selection")
+    except Exception:
+        logger.exception("Topic consolidation failed; using top candidates")
         # Fallback: just use the first N candidates per channel
         data = {
             ch: cands[: len(slots[ch])]
