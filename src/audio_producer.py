@@ -317,7 +317,7 @@ class AudioProducer:
         sample_rate = 24000
         for chunk in chunks:
             samples, sample_rate = await asyncio.to_thread(
-                self._kokoro.create, chunk, voice=voice, speed=cfg.speed, lang=cfg.lang,
+                self._kokoro.create, chunk, voice=voice, speed=cfg.voice_speeds.get(voice, cfg.speed), lang=cfg.lang,
                 sentence_pause=cfg.sentence_pause, clause_pause=cfg.clause_pause,
             )
             parts.append(samples)

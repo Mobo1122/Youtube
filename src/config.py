@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import logging
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel
 import yaml
@@ -52,6 +52,10 @@ class KokoroConfig(BaseModel):
     speed: float = 0.8
     sentence_pause: float = 0.8
     clause_pause: float = 0.25
+    # Each voice has its own natural rate (bm_fable ran 182 wpm where
+    # bm_george ran 151 at the same speed), so a voice listed here gets its
+    # own speed to land at narration_wpm; others use ``speed``.
+    voice_speeds: Dict[str, float] = {}
     lang: str = "en-gb"
     # Kokoro batches internally, but smaller chunks keep memory flat and make
     # a single bad sentence cheap to retry.

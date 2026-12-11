@@ -152,6 +152,22 @@ async def test_tts_kokoro_passes_pause_lengths(kokoro_config):
     assert fake.calls[0]["clause_pause"] == 0.25
 
 
+async def test_voice_speed_override_keeps_voices_at_one_pace(kokoro_config):
+    # Voices speak at different natural rates; a per-voice speed brings each
+    # to the chosen pace, others use the shared speed.
+    kokoro_config.kokoro.speed = 0.8
+    kokoro_config.kokoro.voice_speeds = {"bm_fable": 0.66}
+    ap = AudioProducer(kokoro_config)
+    fake = FakeKokoro()
+    ap._kokoro = fake
+
+    await ap._tts_kokoro("Rest now.", "bm_fable")
+    await ap._tts_kokoro("Rest now.", "bm_george")
+
+    assert fake.calls[0]["speed"] == 0.66
+    assert fake.calls[1]["speed"] == 0.8
+
+
 async def test_tts_kokoro_chunks_long_text(kokoro_config):
     kokoro_config.kokoro.max_chunk_chars = 40
     ap = AudioProducer(kokoro_config)
