@@ -21,7 +21,8 @@ _METRIC_FIELDS = [
     ("views",                   "views"),
     ("estimatedMinutesWatched", "watch_time_min"),
     ("averageViewDuration",     "avg_view_duration"),
-    ("impressions",             "impressions"),
+    # Not "impressions": Analytics v2 rejects it (Studio / Reporting API only).
+    ("subscribersGained",       "subs_gained"),
 ]
 
 
@@ -80,7 +81,7 @@ def fetch_daily_metrics(
             views=_safe_int(zipped.get("views")),
             watch_time_min=_safe_float(zipped.get("estimatedMinutesWatched")),
             avg_view_duration=_safe_float(zipped.get("averageViewDuration")),
-            impressions=_safe_int(zipped.get("impressions")),
+            subs_gained=_safe_int(zipped.get("subscribersGained")),
         ))
     return out
 

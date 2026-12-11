@@ -34,7 +34,7 @@ def test_fetch_daily_metrics_maps_rows_to_ytdaily(tmp_path):
             {"name": "views"},
             {"name": "estimatedMinutesWatched"},
             {"name": "averageViewDuration"},
-            {"name": "impressions"},
+            {"name": "subscribersGained"},
         ],
         "rows": [
             ["2026-04-18", 1000, 500.0, 30.0, 10000],
@@ -55,7 +55,23 @@ def test_fetch_daily_metrics_maps_rows_to_ytdaily(tmp_path):
     assert rows[0].views == 1000
     assert rows[0].watch_time_min == pytest.approx(500.0)
     assert rows[0].avg_view_duration == pytest.approx(30.0)
-    assert rows[0].impressions == 10000
+    assert rows[0].subs_gained == 10000
+
+
+def test_fetch_only_requests_metrics_the_analytics_api_accepts(tmp_path):
+    # "impressions" is rejected with 400 "Unknown identifier" by YouTube
+    # Analytics v2 — it is only in YouTube Studio / the bulk Reporting API.
+    fake_service = MagicMock()
+    fake_service.reports().query().execute.return_value = {"rows": []}
+    with patch(
+        "src.studio.yt_analytics._build_analytics_service",
+        return_value=fake_service,
+    ):
+        fetch_daily_metrics("yt123", tmp_path / "token.json", days_back=7)
+    metrics = fake_service.reports().query.call_args.kwargs["metrics"].split(",")
+    assert "impressions" not in metrics
+    assert metrics == ["views", "estimatedMinutesWatched",
+                       "averageViewDuration", "subscribersGained"]
 
 
 def test_fetch_daily_metrics_empty_response(tmp_path):
