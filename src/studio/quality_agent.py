@@ -12,6 +12,7 @@ import re
 from typing import List, Tuple
 
 from anthropic import AsyncAnthropic
+from src.llm_text import THINKING_OFF, response_text
 
 from src.config import ChannelConfig, PipelineConfig
 from src.models import ThumbnailVariant, VideoScript
@@ -41,7 +42,8 @@ async def review_script(
     Returns (normalized_score_0_to_1, feedback_string).
     """
     total_words = sum(len(s.narration_text.split()) for s in script.script_segments)
-    estimated_minutes = total_words / 130  # ~130 wpm for narration
+    # Same pace the script generator sizes scripts by (real TTS speed).
+    estimated_minutes = total_words / config.narration_wpm
     segment_count = len(script.script_segments)
 
     prompt = f"""You are a YouTube content quality reviewer. Rate this video script.
@@ -80,9 +82,10 @@ Respond with ONLY valid JSON (no markdown fences):
     message = await client.messages.create(
         model=config.anthropic.model,
         max_tokens=512,
+        thinking=THINKING_OFF,
         messages=[{"role": "user", "content": prompt}],
     )
-    text = message.content[0].text.strip()
+    text = response_text(message).strip()
     text = re.sub(r"^```(?:json)?\s*\n?", "", text)
     text = re.sub(r"\n?```\s*$", "", text.strip())
 

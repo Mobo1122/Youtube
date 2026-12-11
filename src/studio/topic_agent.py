@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Dict, List, Tuple
 
 from anthropic import AsyncAnthropic
+from src.llm_text import THINKING_OFF, response_text
 
 from src.config import ChannelConfig, PipelineConfig
 from src.script_generator import ScriptGenerator
@@ -186,9 +187,10 @@ Each channel's topic list must have exactly as many topics as it has slots, in c
     message = await client.messages.create(
         model=config.anthropic.model,
         max_tokens=4096,
+        thinking=THINKING_OFF,
         messages=[{"role": "user", "content": prompt}],
     )
-    text = message.content[0].text.strip()
+    text = response_text(message).strip()
     text = re.sub(r"^```(?:json)?\s*\n?", "", text)
     text = re.sub(r"\n?```\s*$", "", text.strip())
 

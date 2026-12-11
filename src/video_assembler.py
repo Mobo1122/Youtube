@@ -34,6 +34,7 @@ class VideoAssembler:
         clips: List[VideoClip],
         audio: AudioAssets,
         dirs: Dict[str, Path],
+        make_shorts: bool = True,
     ) -> VideoAssets:
         """Full assembly pipeline: concat, mix audio, burn subtitles, create shorts.
 
@@ -69,9 +70,11 @@ class VideoAssembler:
         assembled_path = video_dir / "assembled.mp4"
         await self._burn_subtitles(mixed_path, audio.subtitle_path, assembled_path)
 
-        # Stage 4: Create Shorts version
+        # Stage 4: Create Shorts version (skipped for channels that don't
+        # upload Shorts — no point rendering one).
         shorts_path = video_dir / "shorts.mp4"
-        await self._create_shorts_version(assembled_path, shorts_path)
+        if make_shorts:
+            await self._create_shorts_version(assembled_path, shorts_path)
 
         # Calculate total duration from clips accounting for crossfade overlap
         crossfade_dur = self.config.ffmpeg.crossfade_duration
@@ -86,7 +89,7 @@ class VideoAssembler:
 
         return VideoAssets(
             assembled_path=assembled_path,
-            shorts_path=shorts_path if shorts_path.exists() else None,
+            shorts_path=shorts_path if make_shorts and shorts_path.exists() else None,
             total_duration_seconds=total_video_dur,
         )
 

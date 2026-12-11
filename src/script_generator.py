@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import List
 
 from anthropic import AsyncAnthropic
+from src.llm_text import THINKING_OFF, response_text
 
 from src.config import ChannelConfig, PipelineConfig
 from src.models import ChapterSpec, ScriptSegment, TopicIdea, VideoScript
@@ -73,6 +74,28 @@ _REDDIT_OUTLINE_SCHEMA: dict = {
             },
         },
     },
+}
+
+_TOPICS_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "topics": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "rank": {"type": "integer"},
+                    "topic": {"type": "string"},
+                    "hook": {"type": "string"},
+                    "estimated_views_potential": {
+                        "type": "string", "enum": ["low", "medium", "high"],
+                    },
+                },
+                "required": ["rank", "topic", "hook", "estimated_views_potential"],
+            },
+        },
+    },
+    "required": ["topics"],
 }
 
 _ACT_SEGMENTS_SCHEMA: dict = {
@@ -162,9 +185,14 @@ class ScriptGenerator:
     ) -> List[TopicIdea]:
         """Generate ranked topic ideas for a channel."""
         prompt = self._build_topics_prompt(channel, count)
-        raw = await self._call_anthropic(prompt)
-        data = _extract_json(raw)
-        return [TopicIdea(**item) for item in data]
+        # Tool input is structured, so quotes inside hooks can't break parsing
+        # the way free-text JSON did.
+        result = await self._call_anthropic_with_tool(
+            prompt, "submit_topics", _TOPICS_SCHEMA,
+            tool_description="Submit the ranked topic ideas.",
+        )
+        return [TopicIdea(**item) for item in result.get("topics", [])
+                if isinstance(item, dict)]
 
     async def generate_script_batch(
         self, topics: List[str], channel: ChannelConfig
@@ -593,6 +621,7 @@ Use "low", "medium", or "high" for estimated_views_potential."""
         message = await self.client.messages.create(
             model=self.config.anthropic.model,
             max_tokens=self.config.anthropic.max_tokens,
+            thinking=THINKING_OFF,
             messages=[{"role": "user", "content": prompt}],
         )
         if message.stop_reason == "max_tokens":
@@ -622,7 +651,7 @@ Use "low", "medium", or "high" for estimated_views_potential."""
         except Exception:
             logger.exception("failed to record anthropic cost")
 
-        text = message.content[0].text
+        text = response_text(message)
 
         # Strip markdown code fences if the model wraps JSON in them
         text = re.sub(r"^```(?:json)?\s*\n?", "", text.strip())
