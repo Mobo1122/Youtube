@@ -13,16 +13,23 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, TypeVar
 
 from src.studio.repos import YoutubeMetricsRepo, YtDaily
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 REPORT_TYPE = "channel_reach_basic_a1"
+# The Reporting API allows 60 requests/minute per Cloud project, shared by all
+# channels. A new job's first sync downloads ~30 backfilled daily reports, so
+# the first run hits that limit; waiting out the minute is all it takes.
+_RATE_LIMIT_WAIT_S = 65
+_RATE_LIMIT_TRIES = 5
 JOB_NAME = "studio-reach"
 
 
@@ -34,14 +41,29 @@ def build_reporting_service(token_path: Path):
     return build("youtubereporting", "v1", credentials=creds, cache_discovery=False)
 
 
+def with_rate_limit_retry(fn: Callable[[], T], sleep: Callable[[float], None] = time.sleep) -> T:
+    """Call ``fn``; on HTTP 429 wait for the quota minute to reset and retry."""
+    from googleapiclient.errors import HttpError
+
+    for attempt in range(1, _RATE_LIMIT_TRIES + 1):
+        try:
+            return fn()
+        except HttpError as exc:
+            if getattr(exc.resp, "status", None) != 429 or attempt == _RATE_LIMIT_TRIES:
+                raise
+            logger.info("Reporting API rate limit hit; waiting %ss", _RATE_LIMIT_WAIT_S)
+            sleep(_RATE_LIMIT_WAIT_S)
+    raise AssertionError("unreachable")
+
+
 def ensure_job(service) -> str:
     """Return this channel's reach-report job id, creating the job if needed."""
-    for job in service.jobs().list().execute().get("jobs", []):
+    for job in with_rate_limit_retry(service.jobs().list().execute).get("jobs", []):
         if job.get("reportTypeId") == REPORT_TYPE:
             return job["id"]
-    job = service.jobs().create(
+    job = with_rate_limit_retry(service.jobs().create(
         body={"reportTypeId": REPORT_TYPE, "name": JOB_NAME}
-    ).execute()
+    ).execute)
     logger.info("Created YouTube reporting job %s (%s)", job["id"], REPORT_TYPE)
     return job["id"]
 
@@ -108,16 +130,18 @@ def sync_channel(
     since = (datetime.now(timezone.utc) - timedelta(days=days_back)).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
-    reports = (
-        service.jobs().reports().list(jobId=job_id, createdAfter=since)
-        .execute().get("reports", [])
-    )
+    reports = with_rate_limit_retry(
+        service.jobs().reports().list(jobId=job_id, createdAfter=since).execute
+    ).get("reports", [])
     written = 0
     conn = db.connect(db_path)
     try:
         repo = YoutubeMetricsRepo(conn)
         for report in reports:
-            for rec in parse_reach_csv(download(service, report["downloadUrl"])):
+            csv_text = with_rate_limit_retry(
+                lambda: download(service, report["downloadUrl"])
+            )
+            for rec in parse_reach_csv(csv_text):
                 repo.upsert(rec)
                 written += 1
     finally:

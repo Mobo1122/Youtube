@@ -81,3 +81,41 @@ def test_sync_channel_downloads_reports_and_merges_into_db(tmp_path):
     conn.close()
     assert row.views == 42          # kept from the Analytics pull
     assert row.impressions == 400   # added from the Reporting API
+
+
+def test_rate_limit_waits_and_retries():
+    from googleapiclient.errors import HttpError
+
+    from src.studio.yt_reporting import with_rate_limit_retry
+
+    class Resp(dict):
+        status = 429
+        reason = "Too Many Requests"
+
+    calls, sleeps = [], []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) < 3:
+            raise HttpError(Resp(), b"quota")
+        return "ok"
+
+    assert with_rate_limit_retry(flaky, sleep=sleeps.append) == "ok"
+    assert len(calls) == 3
+    assert sleeps and all(s >= 30 for s in sleeps)
+
+
+def test_non_rate_limit_errors_are_not_retried():
+    from googleapiclient.errors import HttpError
+
+    from src.studio.yt_reporting import with_rate_limit_retry
+
+    class Resp(dict):
+        status = 403
+        reason = "Forbidden"
+
+    def denied():
+        raise HttpError(Resp(), b"no")
+
+    with pytest.raises(HttpError):
+        with_rate_limit_retry(denied, sleep=lambda s: None)
