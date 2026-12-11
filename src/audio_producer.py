@@ -96,12 +96,6 @@ class AudioProducer:
         narration_path = dirs["audio"] / "narration.mp3"
         await self._concatenate_audio_files(narration_segments, narration_path)
 
-        # Generate SRT subtitles
-        srt_content = self._generate_srt(script.script_segments)
-        subtitle_path = dirs["audio"] / "subtitles.srt"
-        subtitle_path.write_text(srt_content, encoding="utf-8")
-        logger.info("Subtitles saved to %s", subtitle_path)
-
         total_duration = await self._probe_audio_duration(narration_path)
 
         # Probe actual duration of each narration segment for accurate chapters
@@ -113,6 +107,13 @@ class AudioProducer:
             "Actual segment durations: total=%.1fs across %d segments",
             sum(segment_durations), len(segment_durations),
         )
+
+        # Subtitles are timed from the measured audio: script estimates drift
+        # by minutes over a long video.
+        srt_content = self._generate_srt(script.script_segments, segment_durations)
+        subtitle_path = dirs["audio"] / "subtitles.srt"
+        subtitle_path.write_text(srt_content, encoding="utf-8")
+        logger.info("Subtitles saved to %s", subtitle_path)
 
         return AudioAssets(
             narration_path=narration_path,
@@ -695,34 +696,66 @@ class AudioProducer:
 
         return sfx_paths
 
-    def _generate_srt(self, segments: List[ScriptSegment]) -> str:
-        """Build an SRT subtitle file from segment durations.
+    _MAX_CUE_CHARS = 120
 
-        Each segment becomes one SRT entry with sequential numbering,
-        timestamps derived from cumulative durations, and the narration
-        text as the subtitle content.
+    def _generate_srt(
+        self,
+        segments: List[ScriptSegment],
+        durations: Optional[List[float]] = None,
+    ) -> str:
+        """Build an SRT subtitle file, one short cue per sentence.
 
-        Args:
-            segments: Ordered list of script segments.
-
-        Returns:
-            Complete SRT file content as a string.
+        Each segment is placed using its measured audio length from
+        ``durations`` (falling back to the script's estimate), then its text is
+        split into sentence-sized cues of at most ``_MAX_CUE_CHARS``. A cue's
+        share of the segment's time is proportional to its character count,
+        which tracks TTS speaking time closely enough for captions.
         """
         blocks: List[str] = []
         current_time = 0.0
+        entry = 0
 
         for i, segment in enumerate(segments):
-            entry_number = i + 1
-            start_ts = self._format_srt_timestamp(current_time)
-            end_time = current_time + segment.duration_estimate_seconds
-            end_ts = self._format_srt_timestamp(end_time)
-
-            block = f"{entry_number}\n{start_ts} --> {end_ts}\n{segment.narration_text}"
-            blocks.append(block)
-
-            current_time = end_time
+            seg_len = (
+                durations[i]
+                if durations is not None and i < len(durations)
+                else segment.duration_estimate_seconds
+            )
+            seg_end = current_time + seg_len
+            cues = self._split_into_cues(segment.narration_text)
+            total_chars = sum(len(c) for c in cues) or 1
+            elapsed_chars = 0
+            for j, cue in enumerate(cues):
+                start = current_time + seg_len * elapsed_chars / total_chars
+                elapsed_chars += len(cue)
+                end = seg_end if j == len(cues) - 1 else (
+                    current_time + seg_len * elapsed_chars / total_chars
+                )
+                entry += 1
+                blocks.append(
+                    f"{entry}\n{self._format_srt_timestamp(start)} --> "
+                    f"{self._format_srt_timestamp(end)}\n{cue}"
+                )
+            current_time = seg_end
 
         return "\n\n".join(blocks) + "\n"
+
+    @classmethod
+    def _split_into_cues(cls, text: str) -> List[str]:
+        """Split narration into sentences, wrapping any over the cue limit."""
+        sentences = [s for s in re.split(r"(?<=[.!?…])\s+", text.strip()) if s]
+        cues: List[str] = []
+        for sentence in sentences:
+            line = ""
+            for word in sentence.split():
+                if line and len(line) + 1 + len(word) > cls._MAX_CUE_CHARS:
+                    cues.append(line)
+                    line = word
+                else:
+                    line = f"{line} {word}" if line else word
+            if line:
+                cues.append(line)
+        return cues or [text]
 
     def _format_srt_timestamp(self, seconds: float) -> str:
         """Format a time value in seconds as an SRT timestamp.
