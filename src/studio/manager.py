@@ -279,6 +279,37 @@ async def _do_planning(
         logger.info("Planned %d new videos", len(new_entries))
 
 
+def _requeue_orphaned(calendar: ContentCalendar) -> None:
+    """Put entries left in 'generating' by a restart back in the queue.
+
+    Only for the always-on worker, which produces one entry at a time: at the
+    top of its loop nothing can legitimately be generating, so such an entry
+    was cut off mid-production (deploy, container restart, crash). It keeps
+    its video_id so the runner resumes from the stages already finished.
+    Counts as a retry so a video that crashes the worker can't loop forever.
+    """
+    changed = False
+    for entry in calendar.get_entries_by_status("generating"):
+        new_count = (entry.retry_count or 0) + 1
+        if new_count >= MAX_RETRIES:
+            logger.warning("Entry %s interrupted again, out of retries: failed", entry.entry_id)
+            calendar.update_entry(
+                entry.entry_id, status="failed", retry_count=new_count,
+                error_message="Interrupted by worker restart too many times",
+            )
+        else:
+            logger.info(
+                "Entry %s was interrupted mid-production, resuming (attempt %d/%d)",
+                entry.entry_id, new_count, MAX_RETRIES,
+            )
+            calendar.update_entry(
+                entry.entry_id, status="planned", retry_count=new_count, retry_after=None,
+            )
+        changed = True
+    if changed:
+        calendar.save(CALENDAR_PATH)
+
+
 async def _detect_stuck(
     calendar: ContentCalendar,
     notifier: SlackNotifier,
@@ -1028,7 +1059,7 @@ async def _run_worker(config: PipelineConfig) -> None:
                 _reconcile_orphan_runs()
                 last_heartbeat_check = now
 
-            await _detect_stuck(calendar, notifier)
+            _requeue_orphaned(calendar)
             await _check_daily_cost(config, calendar, notifier)
 
             if now - last_digest_check > 3600:  # hourly check (gated to Sunday)

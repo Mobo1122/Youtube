@@ -81,3 +81,31 @@ async def test_top_ups_are_capped_at_two(gen, channel, monkeypatch):
 
     assert len(fake.prompts) == 3  # first pass + 2 top-ups
     assert len(segs) == 3
+
+
+async def test_top_up_segments_missing_fields_are_repaired(gen, channel, monkeypatch):
+    # The model sometimes drops required fields from top-up segments; one bad
+    # segment used to fail the whole 150-minute script.
+    bare = {"narration_text": " ".join(["calm"] * 800)}
+    no_visual = {"narration_text": " ".join(["calm"] * 800), "duration_estimate_seconds": 300.0}
+    fake = FakeTool([[_seg(600)] * 5, [bare, no_visual]])
+    monkeypatch.setattr(gen, "_call_anthropic_with_tool", fake)
+
+    segs = await gen._generate_act_segments("t", channel, OUTLINE, ACT, "", 30.0)
+
+    for seg in segs:
+        assert seg["visual_description"]
+        assert 3.0 <= seg["duration_estimate_seconds"] <= 600.0
+    # 800 words at 160 wpm = 300 s, estimated from the text.
+    assert segs[5]["duration_estimate_seconds"] == pytest.approx(300.0)
+    # A missing visual reuses the previous segment's scene.
+    assert segs[5]["visual_description"] == "starfield"
+
+
+async def test_segments_without_narration_are_dropped(gen, channel, monkeypatch):
+    fake = FakeTool([[_seg(960)] * 5 + [{"visual_description": "x"}]])
+    monkeypatch.setattr(gen, "_call_anthropic_with_tool", fake)
+
+    segs = await gen._generate_act_segments("t", channel, OUTLINE, ACT, "", 30.0)
+
+    assert len(segs) == 5

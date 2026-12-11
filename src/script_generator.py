@@ -407,12 +407,42 @@ Submit the result via the submit_act_segments tool. Each segment must include na
         segments = await self._top_up_act(
             segments, act, target_words, words_per_segment, seconds_per_segment,
         )
+        segments = self._repair_segments(segments, act)
 
         # Mark first segment of act 1 as hook
         if act["act_number"] == 1 and segments:
             segments[0]["segment_type"] = "hook"
 
         return segments
+
+    def _repair_segments(self, segments: list[dict], act: dict) -> list[dict]:
+        """Fill fields the model left out instead of failing the whole script.
+
+        The tool schema isn't enforced server-side, so a segment can arrive
+        without visual_description or duration_estimate_seconds (seen on
+        top-up calls). Duration is derived from the words at the real TTS
+        pace; a missing scene reuses the previous one. Segments with no
+        narration carry nothing to say and are dropped.
+        """
+        wpm = self.config.narration_wpm or 150
+        repaired: list[dict] = []
+        last_visual = f"{act.get('title', 'A quiet night scene')}, dark navy starfield"
+        for seg in segments:
+            text = str(seg.get("narration_text") or "").strip()
+            if not text:
+                logger.warning("Act %s: dropping segment with no narration", act.get("act_number"))
+                continue
+            seg["narration_text"] = text
+            visual = str(seg.get("visual_description") or "").strip()
+            seg["visual_description"] = visual or last_visual
+            last_visual = seg["visual_description"]
+            try:
+                duration = float(seg.get("duration_estimate_seconds"))
+            except (TypeError, ValueError):
+                duration = len(text.split()) / wpm * 60
+            seg["duration_estimate_seconds"] = min(600.0, max(3.0, duration))
+            repaired.append(seg)
+        return repaired
 
     @staticmethod
     def _word_count(segments: list[dict]) -> int:
