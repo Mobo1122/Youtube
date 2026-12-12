@@ -25,7 +25,6 @@ services:
       context: .
       dockerfile: ui/api/Dockerfile
     container_name: yt-ui-api
-    env_file: .env
     volumes:
       - ./output:/app/output:ro     # read-only: artifacts
       - ./studio:/app/studio         # read-write: actions, state.db, logs
@@ -48,14 +47,15 @@ services:
       dockerfile: ui/web/Dockerfile
     container_name: yt-ui-web
     environment:
-      # Browser-side: same-origin (empty base) — Tailscale fronts both
-      # the Next.js app and /api/* on the same hostname.
+      # Browser-side: same-origin — Caddy fronts both /api/* and / on the
+      # same hostname (youtube.moboabayomi.com), Next.js's rewrites() then
+      # proxies /api/* to the FastAPI service over the docker network.
       NEXT_PUBLIC_API_URL: ""
-      # Server-side (SSR/RSC inside the container): reach API on Docker network.
+      # Server-side (SSR/RSC inside the container): reach API on docker network.
       INTERNAL_API_URL: "http://yt-ui-api:8000"
       NODE_ENV: production
-    ports:
-      - "127.0.0.1:3000:3000"
+    expose:
+      - "3000"
     restart: unless-stopped
     depends_on:
       - yt-ui-api
@@ -64,3 +64,26 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: yt-caddy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    depends_on:
+      - yt-ui-web
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:

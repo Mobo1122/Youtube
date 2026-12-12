@@ -4,14 +4,13 @@ from src.config import ChannelConfig
 from src.description_builder import (
     build_description,
     _build_chapter_timestamps,
-    _build_cross_promo,
     _format_timestamp,
     _segment_label,
 )
-from src.models import ScriptSegment, VideoScript
+from src.models import ChapterSpec, ScriptSegment, VideoScript
 
 
-def _make_script(num_segments: int = 5) -> VideoScript:
+def _make_script(num_segments: int = 5, chapters=None) -> VideoScript:
     """Build a test VideoScript with a given number of segments."""
     segments = []
     for i in range(num_segments):
@@ -33,6 +32,7 @@ def _make_script(num_segments: int = 5) -> VideoScript:
         thumbnail_concept="Roman ruins at sunset",
         thumbnail_text="Ancient Rome",
         estimated_total_duration=num_segments * 600.0,
+        chapters=chapters,
     )
 
 
@@ -102,7 +102,7 @@ class TestBuildChapterTimestamps:
         assert "0:00" in result
         assert "Chapters" in result
 
-    def test_timestamps_are_cumulative(self):
+    def test_timestamps_are_cumulative_per_segment(self):
         script = _make_script(num_segments=4)
         result = _build_chapter_timestamps(script.script_segments)
         lines = result.strip().split("\n")
@@ -111,31 +111,64 @@ class TestBuildChapterTimestamps:
         assert lines[2].startswith("10:00")
         assert lines[3].startswith("20:00")
 
-    def test_hook_shows_introduction(self):
+    def test_per_segment_hook_label(self):
         script = _make_script(num_segments=5)
         result = _build_chapter_timestamps(script.script_segments)
         assert "Introduction" in result
 
-    def test_cta_shows_goodnight(self):
+    def test_per_segment_cta_label(self):
         script = _make_script(num_segments=5)
         result = _build_chapter_timestamps(script.script_segments)
         assert "Goodnight" in result
 
 
-class TestBuildCrossPromo:
-    def test_excludes_current_channel(self):
-        result = _build_cross_promo("philosophy_sleep")
-        assert "MidnightPhilosopher" not in result
+class TestActLevelChapters:
+    def test_act_chapters_use_titles_not_segment_labels(self):
+        # 6 segments, 3 acts: each act spans 2 segments.
+        chapters = [
+            ChapterSpec(title="Act 1: The Garden of Epicurus", start_segment_index=0),
+            ChapterSpec(title="Act 2: On Friendship", start_segment_index=2),
+            ChapterSpec(title="Act 3: Quiet Pleasures", start_segment_index=4),
+        ]
+        script = _make_script(num_segments=6, chapters=chapters)
+        result = _build_chapter_timestamps(
+            script.script_segments, chapters=script.chapters,
+        )
+        assert "Act 1: The Garden of Epicurus" in result
+        assert "Act 2: On Friendship" in result
+        assert "Act 3: Quiet Pleasures" in result
+        # Should NOT fall back to per-segment labels
+        assert "Goodnight" not in result
 
-    def test_includes_other_channels(self):
-        result = _build_cross_promo("philosophy_sleep")
-        assert "MidnightRedditor" in result
-        assert "MidnightHistorian" in result
+    def test_act_chapters_compute_cumulative_timestamps(self):
+        # Each segment is 600s = 10:00. Acts at indices 0, 2, 4.
+        chapters = [
+            ChapterSpec(title="Act 1", start_segment_index=0),
+            ChapterSpec(title="Act 2", start_segment_index=2),
+            ChapterSpec(title="Act 3", start_segment_index=4),
+        ]
+        script = _make_script(num_segments=6, chapters=chapters)
+        result = _build_chapter_timestamps(
+            script.script_segments, chapters=script.chapters,
+        )
+        assert "0:00 Act 1" in result
+        assert "20:00 Act 2" in result
+        assert "40:00 Act 3" in result
 
-    def test_returns_empty_for_unknown_channel(self):
-        # Unknown channel means all channels are "other" — still returns promo
-        result = _build_cross_promo("unknown_channel")
-        assert "MidnightRedditor" in result
+    def test_act_chapters_prepend_intro_when_first_chapter_offset(self):
+        # First chapter starts at segment 1, so we should add a 0:00 Introduction.
+        chapters = [
+            ChapterSpec(title="Act 1", start_segment_index=1),
+            ChapterSpec(title="Act 2", start_segment_index=3),
+        ]
+        script = _make_script(num_segments=5, chapters=chapters)
+        result = _build_chapter_timestamps(
+            script.script_segments, chapters=script.chapters,
+        )
+        lines = result.strip().split("\n")
+        # Header + Introduction + Act 1 + Act 2
+        assert lines[1] == "0:00 Introduction"
+        assert "Act 1" in lines[2]
 
 
 class TestBuildDescription:
@@ -152,26 +185,22 @@ class TestBuildDescription:
         assert "0:00" in desc
         assert "Chapters" in desc
 
-    def test_includes_affiliate_links(self):
+    def test_drops_affiliate_block(self):
+        """We removed the recommended-products block entirely."""
         script = _make_script()
         channel = _make_channel()
         desc = build_description(script, channel)
-        assert "Sleep Products" in desc
+        assert "Sleep Products" not in desc
+        assert "Recommended" not in desc
 
-    def test_custom_affiliate_links(self):
-        script = _make_script()
-        channel = _make_channel()
-        custom = [("My Product", "https://example.com")]
-        desc = build_description(script, channel, affiliate_links=custom)
-        assert "My Product" in desc
-        assert "https://example.com" in desc
-
-    def test_includes_cross_promo(self):
+    def test_drops_cross_promo_block(self):
+        """Channels don't reciprocate, so the universe block is gone."""
         script = _make_script()
         channel = _make_channel("horror_sleep")
         desc = build_description(script, channel)
-        assert "MidnightPhilosopher" in desc
-        assert "MidnightTrueCrime" not in desc  # shouldn't promo self
+        assert "Midnight Universe" not in desc
+        assert "MidnightPhilosopher" not in desc
+        assert "MidnightTrueCrime" not in desc
 
     def test_includes_hashtags(self):
         script = _make_script()
@@ -179,3 +208,15 @@ class TestBuildDescription:
         desc = build_description(script, channel)
         assert "#sleepstory" in desc
         assert "#sleep" in desc
+
+    def test_uses_act_chapters_when_provided(self):
+        chapters = [
+            ChapterSpec(title="Garden of Epicurus", start_segment_index=0),
+            ChapterSpec(title="On Friendship", start_segment_index=2),
+            ChapterSpec(title="Closing", start_segment_index=4),
+        ]
+        script = _make_script(num_segments=5, chapters=chapters)
+        channel = _make_channel()
+        desc = build_description(script, channel)
+        assert "Garden of Epicurus" in desc
+        assert "On Friendship" in desc

@@ -228,6 +228,7 @@ async def run_pipeline_stages(
             assembler = VideoAssembler(ctx.config)
             video_assets = await assembler.assemble(
                 ctx.state.video_clips, ctx.state.audio, ctx.dirs,
+                make_shorts=ctx.channel.shorts_enabled,
             )
             ctx.state.video_assets = video_assets
 

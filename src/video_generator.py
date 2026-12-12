@@ -373,45 +373,43 @@ class VideoGenerator:
         duration: float,
         segment_index: int,
     ) -> None:
-        """Animate a still image with Ken Burns (zoompan) effect via ffmpeg.
+        """Render a still image as a video clip — no animation.
 
-        Upscales the source image to 8000px wide before zoompan for smooth
-        animation at 1080p output.
+        Sleep content viewers' eyes are closed; the prior Ken Burns zoompan
+        added 5-10 minutes of ffmpeg work per clip for no visible benefit.
+        We now letterbox the image to 1920x1080 and let x264's stillimage
+        tune compress the static frames into a tiny mp4 in seconds.
 
         Args:
             image_path: Path to the source image (JPEG).
-            clip_path: Output path for the animated MP4 clip.
+            clip_path: Output path for the clip.
             duration: Target clip duration in seconds.
-            segment_index: Used to select Ken Burns effect variant.
+            segment_index: Kept for log labeling; no longer drives animation.
 
         Raises:
             RuntimeError: If ffmpeg exits with a non-zero return code.
         """
-        fps = 30
-        total_frames = int(duration * fps)
-        effect = _ken_burns_effect(segment_index, duration, fps)
-        x_expr = effect["x"]
-        y_expr = effect["y"]
-
-        zoompan_filter = (
-            f"scale=8000:-1,"
-            f"zoompan=z='{effect['z']}':x='{x_expr}':y='{y_expr}'"
-            f":d={total_frames}:s=1920x1080:fps={fps}"
+        scale_filter = (
+            "scale=1920:1080:force_original_aspect_ratio=decrease,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1"
         )
 
         cmd = [
             "ffmpeg", "-y",
             "-loop", "1",
             "-i", str(image_path),
-            "-vf", zoompan_filter,
+            "-vf", scale_filter,
             "-c:v", "libx264",
+            "-preset", "fast",
+            "-tune", "stillimage",
             "-pix_fmt", "yuv420p",
+            "-r", "30",
             "-t", str(duration),
             str(clip_path),
         ]
 
         await self._run_ffmpeg(
-            cmd, f"animate segment {segment_index} with {effect['name']}"
+            cmd, f"render segment {segment_index} (static)"
         )
 
     async def _run_ffmpeg(self, cmd: List[str], description: str) -> None:

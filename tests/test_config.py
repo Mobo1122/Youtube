@@ -98,3 +98,17 @@ thumbnail_templates:
     def test_missing_channel_file_raises(self):
         with pytest.raises(FileNotFoundError):
             load_channel_config(Path("/nonexistent/channel.yaml"))
+
+    def test_enabled_defaults_true(self, tmp_path):
+        channel_file = tmp_path / "default_enabled.yaml"
+        channel_file.write_text('name: "default_channel"\n')
+        channel = load_channel_config(channel_file)
+        assert channel.enabled is True
+
+    def test_enabled_can_be_set_false(self, tmp_path):
+        channel_file = tmp_path / "paused.yaml"
+        channel_file.write_text(
+            'name: "paused_channel"\nenabled: false\n'
+        )
+        channel = load_channel_config(channel_file)
+        assert channel.enabled is False

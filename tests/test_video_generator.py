@@ -488,7 +488,7 @@ class TestAnimateImage:
     """Verify the _animate_image method builds correct ffmpeg commands."""
 
     async def test_animate_image_calls_ffmpeg(self, base_config, tmp_path):
-        """Verify _animate_image invokes ffmpeg with zoompan and scale=8000."""
+        """Verify _animate_image invokes ffmpeg with the static-image filter chain."""
         gen = VideoGenerator(base_config)
         dirs = _make_dirs(tmp_path)
 
@@ -510,9 +510,14 @@ class TestAnimateImage:
         mock_subprocess.assert_called_once()
         call_args = mock_subprocess.call_args[0]
         cmd_str = " ".join(str(a) for a in call_args)
-        assert "scale=8000:-1" in cmd_str
-        assert "zoompan" in cmd_str
+        # New static-frame pipeline — no zoompan, no 8000-px upscale.
+        assert "zoompan" not in cmd_str
+        assert "scale=8000" not in cmd_str
+        # Letterbox to 1920x1080 + stillimage tune for fast x264 encoding.
+        assert "scale=1920:1080" in cmd_str
+        assert "stillimage" in cmd_str
         assert "-t" in cmd_str
+        assert "-loop" in cmd_str
 
     async def test_animate_image_uses_correct_duration(self, base_config, tmp_path):
         """Verify the -t flag uses the provided duration."""

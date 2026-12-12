@@ -53,6 +53,14 @@ class CalendarEntry(BaseModel):
     error_message: Optional[str] = None
     created_at: str = ""
     completed_at: Optional[str] = None
+    # Retry bookkeeping. ``retry_count`` is bumped each time
+    # ``_run_production`` raises; if we hit ``MAX_RETRIES`` we give up
+    # and mark the entry ``failed``. ``retry_after`` is an ISO-8601
+    # timestamp before which the worker should not re-pick the entry —
+    # gives transient failures (rate limits, network, ffmpeg flake)
+    # a chance to clear without burning a slot.
+    retry_count: int = 0
+    retry_after: Optional[str] = None
 
 
 class ContentCalendar(BaseModel):
@@ -206,13 +214,34 @@ class ContentCalendar(BaseModel):
         channel_entries.sort(key=lambda e: e.created_at, reverse=True)
         return [e.topic for e in channel_entries[:limit]]
 
-    def get_next_planned(self) -> Optional[CalendarEntry]:
-        """Return the planned entry with the earliest publish date."""
+    def get_next_planned(self, stale_days: int = 2) -> Optional[CalendarEntry]:
+        """Return the planned entry with the earliest publish date.
+
+        Skips:
+        - entries whose ``retry_after`` is still in the future (transient
+          backoff after a failure)
+        - entries whose ``scheduled_publish_date`` is more than
+          ``stale_days`` days in the past — those are zombie planned
+          entries (e.g. resurrected from a stale in-memory copy via merge,
+          or from a date the channel didn't actually run on). Producing
+          them now would mean publishing weeks-old plans on the wrong day
+          for the channel cadence. Cleanup marks them ``skipped`` so the
+          planner can replan a current slot if needed.
+        """
         planned = self.get_entries_by_status("planned")
         if not planned:
             return None
-        planned.sort(key=lambda e: e.scheduled_publish_date)
-        return planned[0]
+        now_iso = datetime.utcnow().isoformat()
+        stale_cutoff = (datetime.utcnow() - timedelta(days=stale_days)).isoformat()
+        ready = [
+            e for e in planned
+            if (not e.retry_after or e.retry_after <= now_iso)
+            and e.scheduled_publish_date >= stale_cutoff
+        ]
+        if not ready:
+            return None
+        ready.sort(key=lambda e: e.scheduled_publish_date)
+        return ready[0]
 
     def has_active_run(self, channel: str) -> bool:
         """Check if a channel already has a video in production."""
@@ -227,9 +256,15 @@ class ContentCalendar(BaseModel):
         """Remove entries that are no longer actionable. Returns the removed entries.
 
         Archives:
-          - completed entries whose completed_at is older than `days`
+          - non-published entries whose completed_at is older than `days`
+            (e.g. archived "scheduled" rows that are stale)
           - failed entries whose scheduled_publish_date has already passed
             (no point keeping a failed entry once its slot is gone)
+
+        ``published`` entries are NEVER archived — they reflect actual
+        YouTube uploads and the planner uses them as the de-duplication
+        source of truth. Removing them re-opens the door to publishing
+        the same topic twice.
         """
         cutoff = datetime.utcnow() - timedelta(days=days)
         cutoff_str = cutoff.isoformat()
@@ -237,6 +272,8 @@ class ContentCalendar(BaseModel):
 
         old: List[CalendarEntry] = []
         for e in self.entries:
+            if e.status == "published":
+                continue
             if e.completed_at and e.completed_at < cutoff_str:
                 old.append(e)
             elif e.status == "failed" and e.scheduled_publish_date < now_str:

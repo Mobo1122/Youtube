@@ -22,9 +22,8 @@ COPY src/ /app/src/
 COPY channels/ /app/channels/
 COPY scripts/ /app/scripts/
 
-# Non-root user for safety
-RUN useradd -u 1001 -m appuser && chown -R appuser:appuser /app
-USER appuser
+# Run as root to share the studio/ volume with yt-studio (which runs as root).
+# Non-root would require uid alignment with the host studio/ owner.
 
 EXPOSE 8000
 

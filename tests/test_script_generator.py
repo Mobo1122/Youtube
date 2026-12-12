@@ -85,10 +85,9 @@ class TestGenerateTopics:
                 "estimated_views_potential": "medium",
             },
         ]
-        mock_response = json.dumps(mock_topics)
-
         with patch.object(
-            gen, "_call_anthropic", new_callable=AsyncMock, return_value=mock_response
+            gen, "_call_anthropic_with_tool", new_callable=AsyncMock,
+            return_value={"topics": mock_topics},
         ):
             result = await gen.generate_topics(sample_channel, count=2)
 
@@ -164,6 +163,8 @@ class TestGenerateLongScript:
         self, base_config, sleep_channel
     ):
         """Long script should call API: 1 outline + N act batches."""
+        # Fixture acts are a few words long; keep length top-ups out of this test.
+        base_config.narration_wpm = 0  # no word target
         gen = ScriptGenerator(base_config)
 
         outline_dict = {
@@ -271,3 +272,67 @@ class TestGenerateLongScript:
         assert result.description == "A calming exploration of the Nile"
         assert "egypt" in result.tags
         assert result.thumbnail_concept == "Pyramids under moonlight"
+
+    @pytest.mark.asyncio
+    async def test_long_script_populates_chapters_with_act_titles(
+        self, base_config, sleep_channel
+    ):
+        """The generator should attach a ChapterSpec per act + a Closing chapter."""
+        # Fixture acts are a few words long; keep length top-ups out of this test.
+        base_config.narration_wpm = 0  # no word target
+        gen = ScriptGenerator(base_config)
+
+        outline_dict = {
+            "title": "The Fall of Rome",
+            "description": "A sleep story about ancient Rome",
+            "tags": ["sleep", "history", "rome"],
+            "thumbnail_concept": "Ancient Roman ruins at sunset",
+            "thumbnail_text": "ROME",
+            "acts": [
+                {"act_number": 1, "title": "The Forum at Dusk", "summary": "x", "target_minutes": 50},
+                {"act_number": 2, "title": "The Senate Falls", "summary": "y", "target_minutes": 50},
+                {"act_number": 3, "title": "Embers of Empire", "summary": "z", "target_minutes": 50},
+            ],
+        }
+        act_dict = {
+            "segments": [
+                {
+                    "segment_index": 0,
+                    "segment_type": "content",
+                    "narration_text": "Once, in the marble city...",
+                    "visual_description": "Roman forum at sunset",
+                    "duration_estimate_seconds": 300.0,
+                },
+                {
+                    "segment_index": 1,
+                    "segment_type": "content",
+                    "narration_text": "The columns reached high...",
+                    "visual_description": "Marble columns",
+                    "duration_estimate_seconds": 300.0,
+                },
+            ],
+        }
+
+        import copy
+
+        async def mock_tool(prompt, tool_name, schema, tool_description=""):
+            return (
+                copy.deepcopy(outline_dict)
+                if tool_name == "submit_story_outline"
+                else copy.deepcopy(act_dict)
+            )
+
+        with patch.object(gen, "_call_anthropic_with_tool", side_effect=mock_tool):
+            result = await gen.generate_script("The Fall of Rome", sleep_channel)
+
+        assert result.chapters is not None
+        # 3 acts + 1 closing
+        assert len(result.chapters) == 4
+        titles = [c.title for c in result.chapters]
+        assert titles[0] == "The Forum at Dusk"
+        assert titles[1] == "The Senate Falls"
+        assert titles[2] == "Embers of Empire"
+        assert titles[3] == "Closing"
+        # Acts spanning 2 segments each: starts 0, 2, 4; closing at 6 (CTA index)
+        starts = [c.start_segment_index for c in result.chapters]
+        assert starts == [0, 2, 4, 6]

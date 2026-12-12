@@ -18,6 +18,18 @@ class ScriptSegment(BaseModel):
     sfx_description: Optional[str] = None
 
 
+class ChapterSpec(BaseModel):
+    """A YouTube chapter — title shown in the description timeline.
+
+    Long-form scripts emit one ChapterSpec per outline act; short-form
+    scripts may leave VideoScript.chapters empty and let the description
+    builder fall back to per-segment chapters.
+    """
+
+    title: str
+    start_segment_index: int
+
+
 class VideoScript(BaseModel):
     """Complete script output from the script generator."""
 
@@ -28,6 +40,7 @@ class VideoScript(BaseModel):
     thumbnail_concept: str
     thumbnail_text: str = ""
     estimated_total_duration: float
+    chapters: Optional[List[ChapterSpec]] = None
 
 
 class TopicIdea(BaseModel):

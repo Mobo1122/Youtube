@@ -1,15 +1,10 @@
 #!/bin/bash
 set -e
 
-# Forward environment variables to cron (cron doesn't inherit them)
-printenv | grep -E '^(ANTHROPIC_|ELEVENLABS_|OPENAI_|FAL_|SLACK_|PATH=)' > /etc/environment
+echo "$(date) — Studio container started" >> /app/studio/logs/worker.log
 
-echo "$(date) — Studio container started" >> /app/studio/logs/cron.log
-
-# Run an initial check on startup
-echo "$(date) — Running initial studio check..." >> /app/studio/logs/cron.log
-cd /app && python -m src.studio.manager check >> /app/studio/logs/cron.log 2>&1 || true
-
-# Start cron in foreground (keeps container alive)
-echo "$(date) — Starting cron daemon" >> /app/studio/logs/cron.log
-cron -f
+# Continuous worker drains the planned queue indefinitely.
+# Replaces the previous cron-every-4h model so a long-running production
+# can't block the next iteration.
+cd /app
+exec python -m src.studio.manager worker >> /app/studio/logs/worker.log 2>&1

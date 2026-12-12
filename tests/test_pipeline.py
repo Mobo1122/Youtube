@@ -256,7 +256,9 @@ class TestRunCommandCallsAllStages:
         mock_script_gen.generate_script.assert_called_once_with("Test Topic", channel)
         mock_audio.produce.assert_called_once_with(script, dirs, channel)
         mock_video_gen.generate_all_clips.assert_called_once_with(script, dirs)
-        mock_assembler.assemble.assert_called_once_with(clips, audio, dirs)
+        mock_assembler.assemble.assert_called_once_with(
+            clips, audio, dirs, make_shorts=channel.shorts_enabled,
+        )
         mock_thumb.generate.assert_called_once_with(script, dirs, channel)
 
         # State should have been saved multiple times (after each stage)
