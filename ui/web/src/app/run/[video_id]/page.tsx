@@ -1,11 +1,14 @@
 import { notFound } from "next/navigation";
 import { api } from "@/lib/api";
+import { displayNameOf, getChannelDisplayMap } from "@/lib/channels";
 import { RunMasthead } from "@/components/run/run-masthead";
 import { RunActions } from "@/components/run/run-actions";
 import { GatePanel } from "@/components/run/gate-panel";
 import { StageList } from "@/components/run/stage-list";
 import { CostPanel } from "@/components/run/cost-panel";
 import { ArtifactsPanel } from "@/components/run/artifacts-panel";
+import { ScriptPanel } from "@/components/run/script-panel";
+import { PreviewPanel } from "@/components/run/preview-panel";
 import { LiveLog } from "@/components/live-log";
 import { Hairline, SectionHeading } from "@/components/primitives";
 
@@ -17,17 +20,20 @@ export default async function RunDetailPage({
   params: Promise<{ video_id: string }>;
 }) {
   const { video_id } = await params;
-  const { data: run, error } = await api.GET("/api/runs/{video_id}", {
-    params: { path: { video_id } },
-  });
+  const [{ data: run, error }, displayNames] = await Promise.all([
+    api.GET("/api/runs/{video_id}", { params: { path: { video_id } } }),
+    getChannelDisplayMap(),
+  ]);
 
   if (error || !run) {
     notFound();
   }
 
+  const channelDisplayName = displayNameOf(displayNames, run.channel);
+
   return (
     <main className="max-w-6xl mx-auto px-8 py-10">
-      <RunMasthead run={run} />
+      <RunMasthead run={run} channelDisplayName={channelDisplayName} />
       <div className="mt-4">
         <RunActions videoId={run.video_id} status={run.status} />
       </div>
@@ -69,6 +75,12 @@ export default async function RunDetailPage({
                 {run.youtube_video_id}
               </a>
             </p>
+          )}
+
+          <PreviewPanel videoId={run.video_id} artifacts={run.artifacts} />
+
+          {run.artifacts.includes("script.json") && (
+            <ScriptPanel videoId={run.video_id} />
           )}
         </section>
 

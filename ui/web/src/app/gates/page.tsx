@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { displayNameOf, getChannelDisplayMap } from "@/lib/channels";
 import { AwaitingBlock, Hairline } from "@/components/primitives";
 
 export const dynamic = "force-dynamic";
@@ -10,7 +11,10 @@ const GATE_LABELS: Record<string, string> = {
 };
 
 export default async function GatesPage() {
-  const { data, error } = await api.GET("/api/gates/pending");
+  const [{ data, error }, displayNames] = await Promise.all([
+    api.GET("/api/gates/pending"),
+    getChannelDisplayMap(),
+  ]);
 
   return (
     <main className="max-w-4xl mx-auto px-8 py-10">
@@ -50,7 +54,7 @@ export default async function GatesPage() {
                   <div className="flex items-baseline justify-between gap-4">
                     <div>
                       <div className="font-mono text-xs text-paper-muted">
-                        {run.channel} ·{" "}
+                        {displayNameOf(displayNames, run.channel)} ·{" "}
                         {GATE_LABELS[run.gate_blocked_on ?? ""] ??
                           run.gate_blocked_on}
                       </div>

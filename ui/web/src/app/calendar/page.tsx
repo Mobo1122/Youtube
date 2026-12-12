@@ -1,18 +1,9 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { displayNameOf, getChannelDisplayMap } from "@/lib/channels";
 import { Hairline } from "@/components/primitives";
 
 export const dynamic = "force-dynamic";
-
-const CHANNEL_SHORT: Record<string, string> = {
-  reddit_sleep: "reddit",
-  philosophy_sleep: "philosophy",
-  horror_sleep: "horror",
-  mythology_sleep: "mythology",
-  science_sleep: "science",
-  historian_sleep: "historian",
-  history_sleep: "history",
-};
 
 const WEEKS = 4;
 
@@ -27,11 +18,14 @@ export default async function CalendarPage({
   const end = new Date(monday);
   end.setUTCDate(end.getUTCDate() + WEEKS * 7);
 
-  const { data, error } = await api.GET("/api/calendar", {
-    params: {
-      query: { from: monday.toISOString(), to: end.toISOString() },
-    },
-  });
+  const [{ data, error }, displayNames] = await Promise.all([
+    api.GET("/api/calendar", {
+      params: {
+        query: { from: monday.toISOString(), to: end.toISOString() },
+      },
+    }),
+    getChannelDisplayMap(),
+  ]);
 
   const entries = data ?? [];
 
@@ -143,9 +137,9 @@ export default async function CalendarPage({
                     <li
                       key={j}
                       className="font-mono text-[10px] text-paper border-l-2 border-ember pl-1.5 truncate"
-                      title={`${e.channel} · ${e.topic}`}
+                      title={`${displayNameOf(displayNames, e.channel)} · ${e.topic}`}
                     >
-                      {CHANNEL_SHORT[e.channel] ?? e.channel}
+                      {displayNameOf(displayNames, e.channel)}
                     </li>
                   ))}
                 </ul>

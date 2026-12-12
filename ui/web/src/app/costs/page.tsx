@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { displayNameOf, getChannelDisplayMap } from "@/lib/channels";
 import { CostLine, Hairline, SectionHeading } from "@/components/primitives";
 
 export const dynamic = "force-dynamic";
@@ -10,9 +11,10 @@ export default async function CostsPage({
   searchParams: Promise<{ month?: string }>;
 }) {
   const { month } = await searchParams;
-  const { data, error } = await api.GET("/api/costs/summary", {
-    params: { query: { month } },
-  });
+  const [{ data, error }, displayNames] = await Promise.all([
+    api.GET("/api/costs/summary", { params: { query: { month } } }),
+    getChannelDisplayMap(),
+  ]);
 
   // Build list of the last 6 months for the month selector
   const now = new Date();
@@ -91,7 +93,7 @@ export default async function CostsPage({
                       href={`/channel/${row.channel}`}
                       className="text-paper hover:text-ember transition-colors"
                     >
-                      {row.channel}
+                      {displayNameOf(displayNames, row.channel)}
                     </Link>
                     <span className="text-paper-muted">
                       <span className="mr-4 opacity-60">{row.runs} runs</span>

@@ -2,7 +2,13 @@ import Link from "next/link";
 import type { RunDetail } from "@/lib/api";
 import { EmberDot, MonoTimestamp, StatusPill } from "@/components/primitives";
 
-export function RunMasthead({ run }: { run: RunDetail }) {
+export function RunMasthead({
+  run,
+  channelDisplayName,
+}: {
+  run: RunDetail;
+  channelDisplayName?: string;
+}) {
   const isRunning = run.status === "running";
   return (
     <div>
@@ -12,7 +18,7 @@ export function RunMasthead({ run }: { run: RunDetail }) {
         </Link>
         <span className="opacity-50">/</span>
         <Link href={`/channel/${run.channel}`} className="hover:text-ember transition-colors">
-          {run.channel}
+          {channelDisplayName ?? run.channel}
         </Link>
       </div>
       <div className="mt-3 flex items-baseline gap-4 flex-wrap">

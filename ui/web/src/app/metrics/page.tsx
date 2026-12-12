@@ -1,11 +1,15 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { displayNameOf, getChannelDisplayMap } from "@/lib/channels";
 import { Hairline, SectionHeading } from "@/components/primitives";
 
 export const dynamic = "force-dynamic";
 
 export default async function MetricsPage() {
-  const { data, error } = await api.GET("/api/metrics/youtube");
+  const [{ data, error }, displayNames] = await Promise.all([
+    api.GET("/api/metrics/youtube"),
+    getChannelDisplayMap(),
+  ]);
 
   const rows = data ?? [];
   const totalViews = rows.reduce((s, r) => s + r.total_views, 0);
@@ -71,7 +75,7 @@ export default async function MetricsPage() {
                         {row.topic}
                       </div>
                       <div className="font-mono text-[10px] text-paper-muted uppercase tracking-wider">
-                        {row.channel} ·{" "}
+                        {displayNameOf(displayNames, row.channel)} ·{" "}
                         <a
                           href={`https://youtu.be/${row.youtube_video_id}`}
                           target="_blank"

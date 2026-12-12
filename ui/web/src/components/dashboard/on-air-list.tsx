@@ -29,7 +29,7 @@ export function OnAirList({ cards }: { cards: ChannelCard[] }) {
               >
                 <div className="flex items-baseline gap-3">
                   <EmberDot pulsing />
-                  <span className="font-mono text-sm text-paper-muted">{c.name}</span>
+                  <span className="font-mono text-sm text-paper-muted">{c.display_name || c.name}</span>
                   <span className="font-display text-base">{run.topic}</span>
                 </div>
                 <div className="mt-2 pl-5 flex items-center gap-4">

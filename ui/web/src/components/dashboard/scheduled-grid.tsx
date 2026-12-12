@@ -13,11 +13,8 @@ export function ScheduledGrid({ cards }: { cards: ChannelCard[] }) {
         {cards.map((c) => (
           <li key={c.name} className="hairline px-4 py-3">
             <Link href={`/channel/${c.name}`} className="block group">
-              <div className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-muted">
-                {c.name}
-              </div>
-              <div className="font-display text-lg mt-0.5 group-hover:text-ember transition-colors">
-                {c.display_name}
+              <div className="font-display text-lg group-hover:text-ember transition-colors">
+                {c.display_name || c.name}
               </div>
               <Hairline className="my-2 opacity-40" />
               {c.current_run ? (

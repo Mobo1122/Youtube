@@ -24,7 +24,7 @@ export function AwaitingList({ cards }: { cards: ChannelCard[] }) {
                   <div className="flex items-baseline justify-between gap-4">
                     <div>
                       <div className="font-mono text-xs text-paper-muted">
-                        {c.name} &middot; {GATE_LABELS[gate.gate] ?? gate.gate}
+                        {c.display_name || c.name} &middot; {GATE_LABELS[gate.gate] ?? gate.gate}
                       </div>
                       <div className="font-display text-base text-paper mt-0.5">
                         &ldquo;{gate.topic}&rdquo;
